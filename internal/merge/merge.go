@@ -5,6 +5,7 @@ package merge
 import (
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 )
 
@@ -276,25 +277,6 @@ func (r Result) Alignments() []AlignRow {
 	return out
 }
 
-// Conflicts 返回冲突副本。文本使用与 Text 相同的换行规则。
-func (r Result) Conflicts() []Conflict {
-	out := make([]Conflict, 0, r.conflicts)
-	index := 0
-	for _, chunk := range r.chunks {
-		if !chunk.conflict {
-			continue
-		}
-		out = append(out, Conflict{
-			Index: index,
-			Base:  strings.TrimSuffix(strings.Join(chunk.base, ""), "\n"),
-			Left:  strings.TrimSuffix(strings.Join(chunk.left, ""), "\n"),
-			Right: strings.TrimSuffix(strings.Join(chunk.right, ""), "\n"),
-		})
-		index++
-	}
-	return out
-}
-
 // Text 渲染稳定文本和冲突标记。标记只存在于显示文本，不写回输入文件。
 // 冲突中某侧的末行没有换行时，在标记前补一个换行，保证标记独占一行。
 func (r Result) Text() string {
@@ -371,17 +353,7 @@ func (r Result) Take(index int, choice Choice) (Result, error) {
 	return Result{}, errors.New("conflict not found")
 }
 
-func equalLines(a, b []string) bool {
-	if len(a) != len(b) {
-		return false
-	}
-	for i := range a {
-		if a[i] != b[i] {
-			return false
-		}
-	}
-	return true
-}
+func equalLines(a, b []string) bool { return slices.Equal(a, b) }
 
 // splitLines 按行切分并保留每行的换行符；只有最后一行可能没有换行符。
 func splitLines(s string) []string {

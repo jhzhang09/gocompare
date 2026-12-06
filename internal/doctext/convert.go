@@ -36,9 +36,12 @@ func DOCX(data []byte) (string, error) {
 		return "", err
 	}
 	defer r.Close()
-	body, err := io.ReadAll(io.LimitReader(r, 32<<20))
+	body, err := io.ReadAll(io.LimitReader(r, (32<<20)+1))
 	if err != nil {
 		return "", err
+	}
+	if len(body) > 32<<20 {
+		return "", errors.New("docx document.xml exceeds 32 MiB")
 	}
 	dec := xml.NewDecoder(bytes.NewReader(body))
 	var b strings.Builder
@@ -97,10 +100,6 @@ func RTF(data []byte) (string, error) {
 				i++
 			}
 			if i < len(data) && data[i] == ' ' {
-				if bytes.HasSuffix([]byte(b.String()), []byte("\n")) {
-					i++
-					continue
-				}
 				i++
 			}
 		case '\r', '\n':

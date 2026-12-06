@@ -40,7 +40,7 @@ func DetectFormat(path string, data []byte) string {
 	if strings.HasSuffix(lower, ".7z") {
 		return "7z"
 	}
-	if bytes.HasPrefix(data, []byte("PK\x03\x04")) {
+	if bytes.HasPrefix(data, []byte("PK\x03\x04")) || bytes.HasPrefix(data, []byte("PK\x05\x06")) {
 		return "zip"
 	}
 	if bytes.HasPrefix(data, []byte("\x1f\x8b")) {
@@ -143,6 +143,21 @@ const (
 	maxArchiveBytes = 128 << 20
 )
 
+func readEntryData(r io.Reader, total *int) ([]byte, error) {
+	data, err := io.ReadAll(io.LimitReader(r, maxEntryBytes+1))
+	if err != nil {
+		return nil, err
+	}
+	if len(data) > maxEntryBytes {
+		return nil, errors.New("archive entry exceeds 32 MiB")
+	}
+	*total += len(data)
+	if *total > maxArchiveBytes {
+		return nil, errors.New("archive total size exceeds 128 MiB")
+	}
+	return data, nil
+}
+
 func readZip(data []byte) ([]Entry, error) {
 	zr, err := zip.NewReader(bytes.NewReader(data), int64(len(data)))
 	if err != nil {
@@ -158,17 +173,10 @@ func readZip(data []byte) ([]Entry, error) {
 			if err != nil {
 				return nil, err
 			}
-			e.Data, err = io.ReadAll(io.LimitReader(r, maxEntryBytes+1))
+			e.Data, err = readEntryData(r, &total)
 			r.Close()
 			if err != nil {
 				return nil, err
-			}
-			if len(e.Data) > maxEntryBytes {
-				return nil, errors.New("archive entry exceeds 32 MiB")
-			}
-			total += len(e.Data)
-			if total > maxArchiveBytes {
-				return nil, errors.New("archive total size exceeds 128 MiB")
 			}
 		}
 		out = append(out, e)
@@ -195,16 +203,9 @@ func readTarGz(data []byte) ([]Entry, error) {
 		}
 		e := Entry{Name: h.Name, Dir: h.Typeflag == tar.TypeDir || strings.HasSuffix(h.Name, "/")}
 		if !e.Dir {
-			e.Data, err = io.ReadAll(io.LimitReader(tr, maxEntryBytes+1))
+			e.Data, err = readEntryData(tr, &total)
 			if err != nil {
 				return nil, err
-			}
-			if len(e.Data) > maxEntryBytes {
-				return nil, errors.New("archive entry exceeds 32 MiB")
-			}
-			total += len(e.Data)
-			if total > maxArchiveBytes {
-				return nil, errors.New("archive total size exceeds 128 MiB")
 			}
 		}
 		out = append(out, e)

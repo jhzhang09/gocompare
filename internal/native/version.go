@@ -7,7 +7,6 @@ import (
 	"strings"
 
 	"github.com/egoist/mygo/ui"
-	"github.com/oneo-me/onevra/source/components"
 	"gocompare/internal/i18n"
 	"gocompare/internal/pever"
 	"gocompare/internal/regfile"
@@ -114,26 +113,22 @@ func (a *workspaceState) versionView(c *ui.Context) {
 				ui.Text(c, note).Bold().FontSize(12).TextColor(fg)
 			})
 			ui.Row(c).FillWidth().Gap(12).Children(func() {
-				ui.Column(c).Grow(1).Basis(0).Padding(14, 16).Gap(8).Radius(8).Background(pal.cardBg).Border(1, pal.cardBorder).Children(func() {
-					ui.Row(c).Gap(6).AlignItems(ui.Center).Children(func() {
-						sideBadge(c, 0, pal)
-						if a.infoLeftPE.Architecture != "" {
-							statusPill(c, a.infoLeftPE.Architecture, pal.baseAccent, pal.baseBg)
-						}
+				verKeys := [2]string{"version.left", "version.right"}
+				verVals := [2]string{a.infoLeft, a.infoRight}
+				peVals := [2]pever.Info{a.infoLeftPE, a.infoRightPE}
+				for side := 0; side < 2; side++ {
+					self, other := peVals[side], peVals[1-side]
+					ui.Column(c).Grow(1).Basis(0).Padding(14, 16).Gap(8).Radius(8).Background(pal.cardBg).Border(1, pal.cardBorder).Children(func() {
+						ui.Row(c).Gap(6).AlignItems(ui.Center).Children(func() {
+							sideBadge(c, side, pal)
+							if self.Architecture != "" {
+								statusPill(c, self.Architecture, pal.baseAccent, pal.baseBg)
+							}
+						})
+						ui.Text(c, i18n.TArgs(verKeys[side], verVals[side])).FontSize(14).Bold()
+						a.peMetaRows(c, pal, self, other)
 					})
-					ui.Text(c, i18n.TArgs("version.left", a.infoLeft)).FontSize(14).Bold()
-					a.peMetaRows(c, pal, a.infoLeftPE, a.infoRightPE)
-				})
-				ui.Column(c).Grow(1).Basis(0).Padding(14, 16).Gap(8).Radius(8).Background(pal.cardBg).Border(1, pal.cardBorder).Children(func() {
-					ui.Row(c).Gap(6).AlignItems(ui.Center).Children(func() {
-						sideBadge(c, 1, pal)
-						if a.infoRightPE.Architecture != "" {
-							statusPill(c, a.infoRightPE.Architecture, pal.baseAccent, pal.baseBg)
-						}
-					})
-					ui.Text(c, i18n.TArgs("version.right", a.infoRight)).FontSize(14).Bold()
-					a.peMetaRows(c, pal, a.infoRightPE, a.infoLeftPE)
-				})
+				}
 			})
 			return
 		}
@@ -146,23 +141,8 @@ func (a *workspaceState) versionView(c *ui.Context) {
 			return
 		}
 
-		const pageSize = 50
 		totalCount := len(a.infoDiffs)
-		totalPages := (totalCount + pageSize - 1) / pageSize
-		if totalPages == 0 {
-			totalPages = 1
-		}
-		if a.infoRegPage >= totalPages {
-			a.infoRegPage = totalPages - 1
-		}
-		if a.infoRegPage < 0 {
-			a.infoRegPage = 0
-		}
-		start := a.infoRegPage * pageSize
-		end := start + pageSize
-		if end > totalCount {
-			end = totalCount
-		}
+		start, end, totalPages := pageRange(&a.infoRegPage, totalCount, 50)
 
 		ui.Column(c).FillWidth().Padding(12, 14).Gap(6).Radius(8).Background(pal.cardBg).Border(1, pal.cardBorder).Children(func() {
 			if totalPages > 1 {
@@ -191,21 +171,7 @@ func (a *workspaceState) versionView(c *ui.Context) {
 					}
 				})
 			}
-			if totalPages > 1 {
-				ui.Row(c).FillWidth().Padding(4, 0).Gap(8).Children(func() {
-					ui.Box(c).Grow(1)
-					if a.infoRegPage > 0 {
-						if compactBtn(c, i18n.T("table.pagePrev"), nil, components.ButtonSecondary, false).Clicked() {
-							a.infoRegPage--
-						}
-					}
-					if a.infoRegPage < totalPages-1 {
-						if compactBtn(c, i18n.T("table.pageNext"), nil, components.ButtonSecondary, false).Clicked() {
-							a.infoRegPage++
-						}
-					}
-				})
-			}
+			renderPageNav(c, &a.infoRegPage, totalPages)
 		})
 	})
 }
@@ -283,8 +249,4 @@ func looksLikeRegistry(text string) bool {
 		return regfile.IsHeader(line)
 	}
 	return false
-}
-
-func readVersionFile(path string) ([]byte, error) {
-	return readInputBytes(context.Background(), path, 128<<20, remoteAuth{})
 }

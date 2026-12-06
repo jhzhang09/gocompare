@@ -164,42 +164,47 @@ func ColLetter(col int) string {
 	if col < 0 {
 		return ""
 	}
+	var buf [16]byte
+	i := len(buf)
 	col++
-	var b []byte
 	for col > 0 {
 		col--
-		b = append([]byte{byte('A' + (col % 26))}, b...)
+		i--
+		buf[i] = byte('A' + (col % 26))
 		col /= 26
 	}
-	return string(b)
+	return string(buf[i:])
 }
 
 // CompareSheets 比较两组工作表。
 // 若两边均只有 1 张表，则直接按表内容对齐比较（兼容 CSV/TSV 等单表文件的跨文件名比较）；
-// 若至少一侧包含多张表，则优先按工作表名称匹配对齐；未匹配的表作为单侧独有表报告。
+// 若至少一侧包含多张表，则优先按工作表名称（同名按出现顺序）匹配对齐；未匹配的表作为单侧独有表报告。
 func CompareSheets(left, right []Sheet, opt Options) []Diff {
 	if len(left) == 1 && len(right) == 1 {
 		return Compare(left[0], right[0], opt)
 	}
 
 	var diffs []Diff
-	rightMap := make(map[string]Sheet, len(right))
-	for _, s := range right {
-		rightMap[s.Name] = s
+	rightQueues := make(map[string][]int, len(right))
+	for i, s := range right {
+		rightQueues[s.Name] = append(rightQueues[s.Name], i)
 	}
 
-	usedRight := make(map[string]bool, len(right))
+	usedRight := make([]bool, len(right))
 	for _, ls := range left {
-		if rs, ok := rightMap[ls.Name]; ok {
-			usedRight[ls.Name] = true
-			diffs = append(diffs, Compare(ls, rs, opt)...)
+		q := rightQueues[ls.Name]
+		if len(q) > 0 {
+			rIdx := q[0]
+			rightQueues[ls.Name] = q[1:]
+			usedRight[rIdx] = true
+			diffs = append(diffs, Compare(ls, right[rIdx], opt)...)
 		} else {
 			diffs = append(diffs, Diff{Sheet: ls.Name, Kind: "sheet_left_only"})
 		}
 	}
 
-	for _, rs := range right {
-		if !usedRight[rs.Name] {
+	for i, rs := range right {
+		if !usedRight[i] {
 			diffs = append(diffs, Diff{Sheet: rs.Name, Kind: "sheet_right_only"})
 		}
 	}
@@ -210,10 +215,7 @@ func CompareSheets(left, right []Sheet, opt Options) []Diff {
 func Compare(left, right Sheet, opt Options) []Diff {
 	var diffs []Diff
 	if len(opt.Keys) == 0 {
-		n := len(left.Rows)
-		if len(right.Rows) > n {
-			n = len(right.Rows)
-		}
+		n := max(len(left.Rows), len(right.Rows))
 		for i := 0; i < n; i++ {
 			var l, r []string
 			if i < len(left.Rows) {
@@ -227,42 +229,43 @@ func Compare(left, right Sheet, opt Options) []Diff {
 		return diffs
 	}
 	// 重复键只报告一次，单元格比较使用第一次出现的行。
-	rightAt := map[string][]string{}
-	seenRight := map[string]int{}
+	// 内部索引使用长度前缀编码避免含 "\x1f" 的复合键碰撞；Diff.Key 仍保持 "\x1f" 拼接显示。
+	rightAt := make(map[string][]string, len(right.Rows))
+	seenRight := make(map[string]int, len(right.Rows))
 	for i, row := range right.Rows {
-		key := mappedKey(row, opt)
-		if prev, ok := seenRight[key]; ok {
-			diffs = append(diffs, Diff{Sheet: right.Name, Key: key, Kind: "duplicate", Left: strconv.Itoa(prev), Right: strconv.Itoa(i)})
+		lookupKey, dispKey := mappedKeyPair(row, opt)
+		if prev, ok := seenRight[lookupKey]; ok {
+			diffs = append(diffs, Diff{Sheet: right.Name, Key: dispKey, Kind: "duplicate", Left: strconv.Itoa(prev), Right: strconv.Itoa(i)})
 			continue
 		}
-		seenRight[key] = i
-		rightAt[key] = row
+		seenRight[lookupKey] = i
+		rightAt[lookupKey] = row
 	}
-	used := map[string]bool{}
-	seenLeft := map[string]int{}
+	used := make(map[string]bool, len(rightAt))
+	seenLeft := make(map[string]int, len(left.Rows))
 	for i, row := range left.Rows {
-		key := rowKey(row, opt.Keys)
-		if prev, ok := seenLeft[key]; ok {
-			diffs = append(diffs, Diff{Sheet: left.Name, Key: key, Kind: "duplicate", Left: strconv.Itoa(prev), Right: strconv.Itoa(i)})
+		lookupKey, dispKey := rowKeyPair(row, opt.Keys)
+		if prev, ok := seenLeft[lookupKey]; ok {
+			diffs = append(diffs, Diff{Sheet: left.Name, Key: dispKey, Kind: "duplicate", Left: strconv.Itoa(prev), Right: strconv.Itoa(i)})
 			continue
 		}
-		seenLeft[key] = i
-		other, ok := rightAt[key]
+		seenLeft[lookupKey] = i
+		other, ok := rightAt[lookupKey]
 		if !ok {
-			diffs = append(diffs, Diff{Sheet: left.Name, Key: key, Kind: "left_only", Left: strings.Join(row, ",")})
+			diffs = append(diffs, Diff{Sheet: left.Name, Key: dispKey, Kind: "left_only", Left: strings.Join(row, ",")})
 			continue
 		}
-		used[key] = true
-		diffs = append(diffs, compareRow(left.Name, key, row, other, opt)...)
+		used[lookupKey] = true
+		diffs = append(diffs, compareRow(left.Name, dispKey, row, other, opt)...)
 	}
-	reported := map[string]bool{}
+	reported := make(map[string]bool, len(right.Rows))
 	for _, row := range right.Rows {
-		key := mappedKey(row, opt)
-		if used[key] || reported[key] {
+		lookupKey, dispKey := mappedKeyPair(row, opt)
+		if used[lookupKey] || reported[lookupKey] {
 			continue
 		}
-		reported[key] = true
-		diffs = append(diffs, Diff{Sheet: right.Name, Key: key, Kind: "right_only", Right: strings.Join(row, ",")})
+		reported[lookupKey] = true
+		diffs = append(diffs, Diff{Sheet: right.Name, Key: dispKey, Kind: "right_only", Right: strings.Join(row, ",")})
 	}
 	return diffs
 }
@@ -297,15 +300,31 @@ func compareRow(sheet, key string, left, right []string, opt Options) []Diff {
 }
 
 func within(left, right string, tol float64) bool {
-	if tol < 0 {
+	if tol < 0 || math.IsNaN(tol) {
 		return false
 	}
-	a, errA := strconv.ParseFloat(strings.TrimSpace(left), 64)
-	b, errB := strconv.ParseFloat(strings.TrimSpace(right), 64)
+	ls := strings.TrimSpace(left)
+	rs := strings.TrimSpace(right)
+	if !maybeFloat(ls) || !maybeFloat(rs) {
+		return false
+	}
+	a, errA := strconv.ParseFloat(ls, 64)
+	b, errB := strconv.ParseFloat(rs, 64)
 	if errA != nil || errB != nil {
 		return false
 	}
+	if a == b {
+		return true
+	}
 	return math.Abs(a-b) <= tol
+}
+
+func maybeFloat(s string) bool {
+	if s == "" {
+		return false
+	}
+	c := s[0]
+	return (c >= '0' && c <= '9') || c == '-' || c == '+' || c == '.' || c == 'i' || c == 'I'
 }
 
 func cell(row []string, i int) string {
@@ -315,27 +334,49 @@ func cell(row []string, i int) string {
 	return row[i]
 }
 
-func rowKey(row []string, keys []int) string {
+func rowKeyPair(row []string, keys []int) (string, string) {
+	if len(keys) == 1 {
+		v := cell(row, keys[0])
+		return v, v
+	}
+	var lookup strings.Builder
 	parts := make([]string, len(keys))
 	for i, col := range keys {
-		parts[i] = cell(row, col)
+		v := cell(row, col)
+		parts[i] = v
+		lookup.WriteString(strconv.Itoa(len(v)))
+		lookup.WriteByte(':')
+		lookup.WriteString(v)
 	}
-	return strings.Join(parts, "\x1f")
+	return lookup.String(), strings.Join(parts, "\x1f")
 }
 
-func mappedKey(row []string, opt Options) string {
+func mappedKeyPair(row []string, opt Options) (string, string) {
 	if len(opt.Map) == 0 {
-		return rowKey(row, opt.Keys)
+		return rowKeyPair(row, opt.Keys)
 	}
+	if len(opt.Keys) == 1 {
+		src := opt.Keys[0]
+		if src >= 0 && src < len(opt.Map) {
+			src = opt.Map[src]
+		}
+		v := cell(row, src)
+		return v, v
+	}
+	var lookup strings.Builder
 	parts := make([]string, len(opt.Keys))
 	for i, col := range opt.Keys {
 		src := col
-		if col < len(opt.Map) {
+		if col >= 0 && col < len(opt.Map) {
 			src = opt.Map[col]
 		}
-		parts[i] = cell(row, src)
+		v := cell(row, src)
+		parts[i] = v
+		lookup.WriteString(strconv.Itoa(len(v)))
+		lookup.WriteByte(':')
+		lookup.WriteString(v)
 	}
-	return strings.Join(parts, "\x1f")
+	return lookup.String(), strings.Join(parts, "\x1f")
 }
 
 // htmlTableRows 只收集当前表的行，单元格保留后代文本并由 HTML 解析器解码实体。
@@ -420,7 +461,7 @@ func readShared(f *zip.File) ([]string, error) {
 	var out []string
 	dec := xml.NewDecoder(bytes.NewReader(body))
 	var b strings.Builder
-	in := false
+	inSI, inT, inRPh := false, false, false
 	for {
 		tok, err := dec.Token()
 		if err == io.EOF {
@@ -431,17 +472,31 @@ func readShared(f *zip.File) ([]string, error) {
 		}
 		switch el := tok.(type) {
 		case xml.StartElement:
-			if el.Name.Local == "si" {
+			switch el.Name.Local {
+			case "si":
 				b.Reset()
-				in = true
+				inSI = true
+			case "rPh":
+				inRPh = true
+			case "t":
+				if inSI && !inRPh {
+					inT = true
+				}
 			}
 		case xml.EndElement:
-			if el.Name.Local == "si" && in {
-				out = append(out, b.String())
-				in = false
+			switch el.Name.Local {
+			case "si":
+				if inSI {
+					out = append(out, b.String())
+					inSI = false
+				}
+			case "rPh":
+				inRPh = false
+			case "t":
+				inT = false
 			}
 		case xml.CharData:
-			if in {
+			if inT {
 				b.Write(el)
 			}
 		}
@@ -593,7 +648,9 @@ func worksheetRows(body []byte, shared []string) ([][]string, error) {
 					}
 				}
 			case "v":
-				inV = true
+				if inCell {
+					inV = true
+				}
 			case "t":
 				if inCell {
 					inT = true

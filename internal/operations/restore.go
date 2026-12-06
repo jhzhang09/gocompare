@@ -58,6 +58,8 @@ func Restore(ctx context.Context, journalPath string) (Report, error) {
 		report.RollbackError = undoErr.Error()
 	} else {
 		report.RolledBack = true
+		report.Paused = false
+		report.Plan = nil
 		report.Pending = nil
 		report.RollbackError = ""
 	}
@@ -140,7 +142,11 @@ func undoRecord(ctx context.Context, record Record) error {
 		if _, err = os.Lstat(target); !os.IsNotExist(err) {
 			return fmt.Errorf("restore refused, directory exists: %s", target)
 		}
-		return os.Mkdir(target, 0o755)
+		mode := os.FileMode(action.TargetVersion.Mode) & os.ModePerm
+		if mode == 0 {
+			mode = 0o755
+		}
+		return os.Mkdir(target, mode)
 	case "create-directory":
 		info, statErr := os.Lstat(target)
 		if os.IsNotExist(statErr) {

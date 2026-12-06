@@ -33,9 +33,10 @@ func Inspect(data []byte) (Info, error) {
 	if err != nil {
 		return Info{}, err
 	}
-	lfanew := int(binary.LittleEndian.Uint32(data[0x3c:]))
-	coff := lfanew + 4
-	machine := binary.LittleEndian.Uint16(data[coff:])
+	_, machine, va, raw, size, found, err := findResourceSection(data)
+	if err != nil {
+		return Info{}, err
+	}
 	sum := sha256.Sum256(data)
 	info := Info{
 		FileVersion:  fv,
@@ -43,73 +44,27 @@ func Inspect(data []byte) (Info, error) {
 		SHA256:       fmt.Sprintf("%x", sum[:8]),
 		Size:         len(data),
 	}
-	sections := int(binary.LittleEndian.Uint16(data[coff+2:]))
-	optSize := int(binary.LittleEndian.Uint16(data[coff+16:]))
-	table := coff + 20 + optSize
-	for i := 0; i < sections; i++ {
-		off := table + i*40
-		if off+40 > len(data) {
-			break
+	if found {
+		if blob, bErr := resourceBlob(data[raw:raw+size], va, 16); bErr == nil {
+			info.ProductVersion, _ = utf16Value(blob, "ProductVersion")
+			info.ProductName, _ = utf16Value(blob, "ProductName")
+			info.FileDescription, _ = utf16Value(blob, "FileDescription")
+			info.CompanyName, _ = utf16Value(blob, "CompanyName")
+			info.LegalCopyright, _ = utf16Value(blob, "LegalCopyright")
+			info.OriginalFilename, _ = utf16Value(blob, "OriginalFilename")
 		}
-		if string(bytes.TrimRight(data[off:off+8], "\x00")) != ".rsrc" {
-			continue
-		}
-		va := int(binary.LittleEndian.Uint32(data[off+12:]))
-		size := int(binary.LittleEndian.Uint32(data[off+16:]))
-		raw := int(binary.LittleEndian.Uint32(data[off+20:]))
-		if raw >= 0 && size >= 0 && raw+size <= len(data) {
-			if blob, bErr := resourceBlob(data[raw:raw+size], va, 16); bErr == nil {
-				info.ProductVersion, _ = utf16Value(blob, "ProductVersion")
-				info.ProductName, _ = utf16Value(blob, "ProductName")
-				info.FileDescription, _ = utf16Value(blob, "FileDescription")
-				info.CompanyName, _ = utf16Value(blob, "CompanyName")
-				info.LegalCopyright, _ = utf16Value(blob, "LegalCopyright")
-				info.OriginalFilename, _ = utf16Value(blob, "OriginalFilename")
-			}
-		}
-		break
 	}
 	return info, nil
 }
 
 // FileVersion 解析最小 PE 的资源树，优先返回 RT_VERSION（类型 16）里的 FileVersion。
 func FileVersion(data []byte) (string, error) {
-	if len(data) < 0x40 || data[0] != 'M' || data[1] != 'Z' {
-		return "", errors.New("not a PE file")
-	}
-	lfanew := int(binary.LittleEndian.Uint32(data[0x3c:]))
-	if lfanew < 0 || lfanew+24 > len(data) || string(data[lfanew:lfanew+4]) != "PE\x00\x00" {
-		return "", errors.New("missing PE signature")
-	}
-	coff := lfanew + 4
-	machine := binary.LittleEndian.Uint16(data[coff:])
-	sections := int(binary.LittleEndian.Uint16(data[coff+2:]))
-	optSize := int(binary.LittleEndian.Uint16(data[coff+16:]))
-	table := coff + 20 + optSize
-	if table < 0 || table > len(data) {
-		return "", errors.New("truncated section table")
-	}
-	found := false
-	var va, raw, size int
-	for i := 0; i < sections; i++ {
-		off := table + i*40
-		if off+40 > len(data) {
-			return "", errors.New("truncated section table")
-		}
-		name := string(bytes.TrimRight(data[off:off+8], "\x00"))
-		if name != ".rsrc" {
-			continue
-		}
-		va = int(binary.LittleEndian.Uint32(data[off+12:]))
-		size = int(binary.LittleEndian.Uint32(data[off+16:]))
-		raw = int(binary.LittleEndian.Uint32(data[off+20:]))
-		found = true
+	_, machine, va, raw, size, found, err := findResourceSection(data)
+	if err != nil {
+		return "", err
 	}
 	if !found {
 		return peFallbackVersion(data, machine), nil
-	}
-	if raw < 0 || size < 0 || raw+size > len(data) {
-		return "", errors.New("resource section out of range")
 	}
 	sec := data[raw : raw+size]
 	if _, dir, ok := findID(sec, 0, 16); !ok || !dir {
@@ -138,8 +93,39 @@ func FileVersion(data []byte) (string, error) {
 	return "", err
 }
 
-func versionBlob(sec []byte, sectionVA int) ([]byte, error) {
-	return resourceBlob(sec, sectionVA, 16)
+func findResourceSection(data []byte) (lfanew int, machine uint16, va, raw, size int, found bool, err error) {
+	if len(data) < 0x40 || data[0] != 'M' || data[1] != 'Z' {
+		return 0, 0, 0, 0, 0, false, errors.New("not a PE file")
+	}
+	lfanew = int(binary.LittleEndian.Uint32(data[0x3c:]))
+	if lfanew < 0 || lfanew+24 > len(data) || string(data[lfanew:lfanew+4]) != "PE\x00\x00" {
+		return 0, 0, 0, 0, 0, false, errors.New("missing PE signature")
+	}
+	coff := lfanew + 4
+	machine = binary.LittleEndian.Uint16(data[coff:])
+	sections := int(binary.LittleEndian.Uint16(data[coff+2:]))
+	optSize := int(binary.LittleEndian.Uint16(data[coff+16:]))
+	table := coff + 20 + optSize
+	if table < 0 || table > len(data) {
+		return 0, 0, 0, 0, 0, false, errors.New("truncated section table")
+	}
+	for i := 0; i < sections; i++ {
+		off := table + i*40
+		if off+40 > len(data) {
+			return 0, 0, 0, 0, 0, false, errors.New("truncated section table")
+		}
+		if string(bytes.TrimRight(data[off:off+8], "\x00")) != ".rsrc" {
+			continue
+		}
+		va = int(binary.LittleEndian.Uint32(data[off+12:]))
+		size = int(binary.LittleEndian.Uint32(data[off+16:]))
+		raw = int(binary.LittleEndian.Uint32(data[off+20:]))
+		if raw < 0 || size < 0 || raw+size > len(data) {
+			return 0, 0, 0, 0, 0, false, errors.New("resource section out of range")
+		}
+		return lfanew, machine, va, raw, size, true, nil
+	}
+	return lfanew, machine, 0, 0, 0, false, nil
 }
 
 func resourceBlob(sec []byte, sectionVA, resType int) ([]byte, error) {

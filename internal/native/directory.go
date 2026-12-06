@@ -89,6 +89,7 @@ func newDirectoryListState() ui.ListState {
 func (a *workspaceState) installDirectory(paths [2]string, rows []compare.Entry) {
 	if paths != a.directoryRoots {
 		a.closedDirs = nil
+		a.closedDirsVer++
 		a.dirSearch = ""
 	}
 	a.directoryOptions = compare.ScanOptions{}
@@ -125,6 +126,7 @@ func (a *workspaceState) openDirectoryEntry(entry compare.Entry) {
 			a.closedDirs = map[string]bool{}
 		}
 		a.closedDirs[entry.Path] = !a.closedDirs[entry.Path]
+		a.closedDirsVer++
 		return
 	}
 	if entry.Status == compare.Failed || entry.Status == compare.TypeChanged || (entry.Left != nil && entry.Left.Symlink) || (entry.Right != nil && entry.Right.Symlink) {
@@ -148,27 +150,49 @@ func (a *workspaceState) openDirectoryEntry(entry compare.Entry) {
 }
 
 func (a *workspaceState) visibleDirectoryRows() []compare.Entry {
+	var first *compare.Entry
+	if len(a.directoryRows) > 0 {
+		first = &a.directoryRows[0]
+	}
+	if a.dirVisValid &&
+		a.dirVisRowsLen == len(a.directoryRows) &&
+		a.dirVisRowsFirst == first &&
+		a.dirVisOnlyDiff == a.onlyDifferences &&
+		a.dirVisSearch == a.dirSearch &&
+		a.dirVisClosedVer == a.closedDirsVer {
+		return a.dirVisCache
+	}
+	searchLower := strings.ToLower(a.dirSearch)
+	hasClosed := searchLower == "" && len(a.closedDirs) > 0
 	rows := make([]compare.Entry, 0, len(a.directoryRows))
 	for _, r := range a.directoryRows {
 		if a.onlyDifferences && r.Status == compare.Same {
 			continue
 		}
-		if a.dirSearch != "" && !strings.Contains(strings.ToLower(r.Path), strings.ToLower(a.dirSearch)) {
+		if searchLower != "" && !strings.Contains(strings.ToLower(r.Path), searchLower) {
 			continue
 		}
-		hidden := false
-		if a.dirSearch == "" {
+		if hasClosed {
+			hidden := false
 			for parent := filepath.ToSlash(filepath.Dir(r.Path)); parent != "."; parent = filepath.ToSlash(filepath.Dir(parent)) {
 				if a.closedDirs[parent] {
 					hidden = true
 					break
 				}
 			}
+			if hidden {
+				continue
+			}
 		}
-		if !hidden {
-			rows = append(rows, r)
-		}
+		rows = append(rows, r)
 	}
+	a.dirVisCache = rows
+	a.dirVisRowsLen = len(a.directoryRows)
+	a.dirVisRowsFirst = first
+	a.dirVisOnlyDiff = a.onlyDifferences
+	a.dirVisSearch = a.dirSearch
+	a.dirVisClosedVer = a.closedDirsVer
+	a.dirVisValid = true
 	return rows
 }
 

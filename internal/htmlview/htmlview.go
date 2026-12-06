@@ -18,7 +18,7 @@ type Block struct {
 // 标签名必须完整匹配，<pre>、<link> 之类不会被当成 <p>、<li>。
 func Blocks(source string) []Block {
 	var out []Block
-	lower := strings.ToLower(source)
+	lower := asciiLower(source)
 	for from := 0; ; {
 		rel := strings.IndexByte(lower[from:], '<')
 		if rel < 0 {
@@ -69,12 +69,46 @@ func WriteReport(w io.Writer, title string, blocks []Block) error {
 		return err
 	}
 	for _, block := range blocks {
-		if _, err := fmt.Fprintf(w, "<%s>%s</%s>\n", block.Tag, html.EscapeString(block.Text), block.Tag); err != nil {
+		tag := safeTag(block.Tag)
+		if _, err := fmt.Fprintf(w, "<%s>%s</%s>\n", tag, html.EscapeString(block.Text), tag); err != nil {
 			return err
 		}
 	}
 	_, err := io.WriteString(w, "</body></html>\n")
 	return err
+}
+
+func asciiLower(s string) string {
+	var b strings.Builder
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		if c >= 'A' && c <= 'Z' {
+			if b.Len() == 0 {
+				b.Grow(len(s))
+				b.WriteString(s[:i])
+			}
+			b.WriteByte(c + ('a' - 'A'))
+		} else if b.Len() > 0 {
+			b.WriteByte(c)
+		}
+	}
+	if b.Len() == 0 {
+		return s
+	}
+	return b.String()
+}
+
+func safeTag(tag string) string {
+	if tag == "" {
+		return "p"
+	}
+	for i := 0; i < len(tag); i++ {
+		c := tag[i]
+		if !((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9')) {
+			return "p"
+		}
+	}
+	return tag
 }
 
 func stripTags(s string) string {

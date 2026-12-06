@@ -697,51 +697,22 @@ func (a *workspaceState) resetCurrentMode() {
 func (a *workspaceState) modeEmptyView(c *ui.Context, pal uiPalette, kind int) {
 	t := c.Theme()
 	icon := modeIcon(kind)
-	var (
-		tagKey         string
-		titleKey       string
-		descKey        string
-		f1TKey, f1DKey string
-		f2TKey, f2DKey string
-		f3TKey, f3DKey string
-	)
-	switch kind {
-	case kindDirectory:
-		tagKey, titleKey, descKey = "intro.dirTag", "intro.dirTitle", "intro.dirDesc"
-		f1TKey, f1DKey = "intro.dirFeat1Title", "intro.dirFeat1Desc"
-		f2TKey, f2DKey = "intro.dirFeat2Title", "intro.dirFeat2Desc"
-		f3TKey, f3DKey = "intro.dirFeat3Title", "intro.dirFeat3Desc"
-	case kindMerge:
-		tagKey, titleKey, descKey = "intro.mergeTag", "intro.mergeTitle", "intro.mergeDesc"
-		f1TKey, f1DKey = "intro.mergeFeat1Title", "intro.mergeFeat1Desc"
-		f2TKey, f2DKey = "intro.mergeFeat2Title", "intro.mergeFeat2Desc"
-		f3TKey, f3DKey = "intro.mergeFeat3Title", "intro.mergeFeat3Desc"
-	case kindPicture:
-		tagKey, titleKey, descKey = "intro.pictureTag", "intro.pictureTitle", "intro.pictureDesc"
-		f1TKey, f1DKey = "intro.pictureFeat1Title", "intro.pictureFeat1Desc"
-		f2TKey, f2DKey = "intro.pictureFeat2Title", "intro.pictureFeat2Desc"
-		f3TKey, f3DKey = "intro.pictureFeat3Title", "intro.pictureFeat3Desc"
-	case kindMedia:
-		tagKey, titleKey, descKey = "intro.mediaTag", "intro.mediaTitle", "intro.mediaDesc"
-		f1TKey, f1DKey = "intro.mediaFeat1Title", "intro.mediaFeat1Desc"
-		f2TKey, f2DKey = "intro.mediaFeat2Title", "intro.mediaFeat2Desc"
-		f3TKey, f3DKey = "intro.mediaFeat3Title", "intro.mediaFeat3Desc"
-	case kindVersion:
-		tagKey, titleKey, descKey = "intro.versionTag", "intro.versionTitle", "intro.versionDesc"
-		f1TKey, f1DKey = "intro.versionFeat1Title", "intro.versionFeat1Desc"
-		f2TKey, f2DKey = "intro.versionFeat2Title", "intro.versionFeat2Desc"
-		f3TKey, f3DKey = "intro.versionFeat3Title", "intro.versionFeat3Desc"
-	case kindTable:
-		tagKey, titleKey, descKey = "intro.tableTag", "intro.tableTitle", "intro.tableDesc"
-		f1TKey, f1DKey = "intro.tableFeat1Title", "intro.tableFeat1Desc"
-		f2TKey, f2DKey = "intro.tableFeat2Title", "intro.tableFeat2Desc"
-		f3TKey, f3DKey = "intro.tableFeat3Title", "intro.tableFeat3Desc"
-	default: // 0: 文件比较
-		tagKey, titleKey, descKey = "intro.fileTag", "intro.fileTitle", "intro.fileDesc"
-		f1TKey, f1DKey = "intro.fileFeat1Title", "intro.fileFeat1Desc"
-		f2TKey, f2DKey = "intro.fileFeat2Title", "intro.fileFeat2Desc"
-		f3TKey, f3DKey = "intro.fileFeat3Title", "intro.fileFeat3Desc"
+	introPrefixes := map[int]string{
+		kindDirectory: "dir",
+		kindMerge:     "merge",
+		kindPicture:   "picture",
+		kindMedia:     "media",
+		kindVersion:   "version",
+		kindTable:     "table",
 	}
+	prefix := introPrefixes[kind]
+	if prefix == "" {
+		prefix = "file"
+	}
+	tagKey, titleKey, descKey := "intro."+prefix+"Tag", "intro."+prefix+"Title", "intro."+prefix+"Desc"
+	f1TKey, f1DKey := "intro."+prefix+"Feat1Title", "intro."+prefix+"Feat1Desc"
+	f2TKey, f2DKey := "intro."+prefix+"Feat2Title", "intro."+prefix+"Feat2Desc"
+	f3TKey, f3DKey := "intro."+prefix+"Feat3Title", "intro."+prefix+"Feat3Desc"
 
 	emptyCol := ui.Column(c.Key("empty-col")).Grow(1).FillWidth().Center().Padding(24)
 	isDrag := emptyCol.FileDragOver()
@@ -818,28 +789,28 @@ func (a *workspaceState) actionToolbar(c *ui.Context, pal uiPalette) {
 		if a.kind == kindFile && a.panes[0] != nil {
 			ui.Divider(c).Height(16).Margin(0, 2)
 			ready := a.activeDiff().ComparisonReady() && !a.busy && !a.compareRunning && a.compareErr == nil
-			if ready {
-				a.hunkCounter(c, pal)
-			}
-			toolbarBtn(c.Key("act-prev-diff"), i18n.T("action.prevDiff"), iconChevronUp, components.ButtonSecondary, !ready).
-				OnClick(func() { a.navigateDiff(-1) })
-
-			toolbarBtn(c.Key("act-next-diff"), i18n.T("action.nextDiff"), iconChevronDown, components.ButtonSecondary, !ready).
-				OnClick(func() { a.navigateDiff(1) })
-
-			toolbarBtn(c.Key("act-apply-left"), i18n.T("action.applyLeft"), nil, components.ButtonSecondary, !ready || a.ignoreBlankLines).
-				OnClick(func() { a.apply(0) })
-			toolbarBtn(c.Key("act-apply-right"), i18n.T("action.applyRight"), nil, components.ButtonSecondary, !ready || a.ignoreBlankLines).
-				OnClick(func() { a.apply(1) })
-			a.renderToolbarUndoRedo(c, "act")
-
-			toolbarBtn(c.Key("act-find"), i18n.T("action.find"), iconSearch, components.ButtonSecondary, false).
-				OnClick(func() { a.activeDiff().Run(editor.Find) })
+			a.renderDiffToolbarControls(c, pal, "act", ready, ready, ready)
 		} else {
 			ui.Box(c).Grow(1)
 			a.renderToolbarMeta(c, pal)
 		}
 	})
+}
+
+func (a *workspaceState) renderDiffToolbarControls(c *ui.Context, pal uiPalette, prefix string, showCounter, navReady, applyReady bool) {
+	if showCounter {
+		a.hunkCounter(c, pal)
+	}
+	prevKey, nextKey := prefix+"-prev", prefix+"-next"
+	if prefix == "act" {
+		prevKey, nextKey = "act-prev-diff", "act-next-diff"
+	}
+	toolbarBtn(c.Key(prevKey), i18n.T("action.prevDiff"), iconChevronUp, components.ButtonSecondary, !navReady).OnClick(a.diffPrev)
+	toolbarBtn(c.Key(nextKey), i18n.T("action.nextDiff"), iconChevronDown, components.ButtonSecondary, !navReady).OnClick(a.diffNext)
+	toolbarBtn(c.Key(prefix+"-apply-left"), i18n.T("action.applyLeft"), nil, components.ButtonSecondary, !applyReady || a.ignoreBlankLines).OnClick(func() { a.apply(0) })
+	toolbarBtn(c.Key(prefix+"-apply-right"), i18n.T("action.applyRight"), nil, components.ButtonSecondary, !applyReady || a.ignoreBlankLines).OnClick(func() { a.apply(1) })
+	a.renderToolbarUndoRedo(c, prefix)
+	toolbarBtn(c.Key(prefix+"-find"), i18n.T("action.find"), iconSearch, components.ButtonSecondary, false).OnClick(func() { a.activeDiff().Run(editor.Find) })
 }
 
 func (a *workspaceState) scratchToolbar(c *ui.Context, pal uiPalette) {
@@ -896,24 +867,7 @@ func (a *workspaceState) scratchToolbar(c *ui.Context, pal uiPalette) {
 		diff := a.activeDiff()
 		ready := diff.ComparisonReady() && !a.busy && !a.compareRunning && a.compareErr == nil
 		hasHunks := ready && len(diff.Hunks()) > 0
-
-		if hasHunks {
-			a.hunkCounter(c, pal)
-		}
-		toolbarBtn(c.Key("scratch-prev"), i18n.T("action.prevDiff"), iconChevronUp, components.ButtonSecondary, !hasHunks).
-			OnClick(a.diffPrev)
-
-		toolbarBtn(c.Key("scratch-next"), i18n.T("action.nextDiff"), iconChevronDown, components.ButtonSecondary, !hasHunks).
-			OnClick(a.diffNext)
-
-		toolbarBtn(c.Key("scratch-apply-left"), i18n.T("action.applyLeft"), nil, components.ButtonSecondary, !ready || a.ignoreBlankLines).
-			OnClick(func() { a.apply(0) })
-		toolbarBtn(c.Key("scratch-apply-right"), i18n.T("action.applyRight"), nil, components.ButtonSecondary, !ready || a.ignoreBlankLines).
-			OnClick(func() { a.apply(1) })
-		a.renderToolbarUndoRedo(c, "scratch")
-
-		toolbarBtn(c.Key("scratch-find"), i18n.T("action.find"), iconSearch, components.ButtonSecondary, false).
-			OnClick(func() { a.activeDiff().Run(editor.Find) })
+		a.renderDiffToolbarControls(c, pal, "scratch", hasHunks, hasHunks, ready)
 	})
 }
 
@@ -1338,93 +1292,56 @@ func (a *workspaceState) scratchView(c *ui.Context) {
 
 	// 双栏头部（左侧与右侧）
 	ui.Row(c.Key("scratch-header-row")).Gap(1).Background(pal.cardBorder).BorderWidth(0, 0, 1, 0).BorderColor(pal.cardBorder).Children(func() {
-		// 左侧头部
-		ui.Row(c.Key("scratch-header-left")).Grow(1).Basis(0).MinWidth(0).Height(38).Padding(0, 12).Gap(8).AlignItems(ui.Center).Background(pal.cardBg).Children(func() {
-			sideBadge(c, 0, pal)
-			components.Text(c, i18n.T("pane.leftText")).Bold().FontSize(12).TextColor(pal.sidebarText).SingleLine()
-			stat := i18n.TArgs("scratch.stat", leftLines, leftLen)
-			components.Text(c, stat).FontSize(11).TextColor(t.TextMuted).SingleLine()
-			ui.Box(c).Grow(1)
-			a.renderPaneUndoRedo(c, 0)
+		sideNames := [2]string{"left", "right"}
+		paneKeys := [2]string{"pane.leftText", "pane.rightText"}
+		pasteLabelKeys := [2]string{"pane.pasteLeft", "pane.pasteRight"}
+		pastedKeys := [2]string{"scratch.pastedLeft", "scratch.pastedRight"}
+		copiedKeys := [2]string{"scratch.copiedLeft", "scratch.copiedRight"}
+		bufs := [2]*editor.Buffer{leftBuf, rightBuf}
+		lineCounts := [2]int{leftLines, rightLines}
+		lens := [2]int{leftLen, rightLen}
+		for side := 0; side < 2; side++ {
+			side := side
+			buf, nLines, nBytes := bufs[side], lineCounts[side], lens[side]
+			ui.Row(c.Key("scratch-header-"+sideNames[side])).Grow(1).Basis(0).MinWidth(0).Height(38).Padding(0, 12).Gap(8).AlignItems(ui.Center).Background(pal.cardBg).Children(func() {
+				sideBadge(c, side, pal)
+				components.Text(c, i18n.T(paneKeys[side])).Bold().FontSize(12).TextColor(pal.sidebarText).SingleLine()
+				components.Text(c, i18n.TArgs("scratch.stat", nLines, nBytes)).FontSize(11).TextColor(t.TextMuted).SingleLine()
+				ui.Box(c).Grow(1)
+				a.renderPaneUndoRedo(c, side)
 
-			pasteBtn := compactBtn(c.Key("paste-left"), i18n.T("pane.paste"), nil, components.ButtonSecondary, false).
-				Label(i18n.T("pane.pasteLeft"))
-			pasteBtn.OnClick(func() {
-				clip := c.Services().ReadClipboard()
-				if clip != "" {
-					leftBuf.Reset(clip)
-					a.scratchHistory.setBaseline(a.scratchPanes, 0, clip)
-					a.scratchHistory.removeSide(&a.scratchHistory.undo, 0)
-					a.scratchHistory.removeSide(&a.scratchHistory.redo, 0)
-					a.scratchHistory.applied[0] = nil
-					a.recompute()
-					a.message = i18n.TArgs("scratch.pastedLeft", len(clip))
-				} else {
-					a.message = i18n.T("scratch.clipboardEmpty")
-				}
+				compactBtn(c.Key("paste-"+sideNames[side]), i18n.T("pane.paste"), nil, components.ButtonSecondary, false).
+					Label(i18n.T(pasteLabelKeys[side])).
+					OnClick(func() {
+						clip := c.Services().ReadClipboard()
+						if clip != "" {
+							buf.Reset(clip)
+							a.scratchHistory.setBaseline(a.scratchPanes, side, clip)
+							a.scratchHistory.removeSide(&a.scratchHistory.undo, side)
+							a.scratchHistory.removeSide(&a.scratchHistory.redo, side)
+							a.scratchHistory.applied[side] = nil
+							a.recompute()
+							a.message = i18n.TArgs(pastedKeys[side], len(clip))
+						} else {
+							a.message = i18n.T("scratch.clipboardEmpty")
+						}
+					})
+				compactBtn(c.Key("copy-"+sideNames[side]), i18n.T("pane.copy"), nil, components.ButtonSecondary, nBytes == 0).
+					OnClick(func() {
+						c.Services().WriteClipboard(buf.String())
+						a.message = i18n.T(copiedKeys[side])
+					})
+				compactBtn(c.Key("clear-"+sideNames[side]), i18n.T("pane.clear"), nil, components.ButtonSecondary, nBytes == 0).
+					OnClick(func() {
+						a.scratchHistory.sync(a.scratchPanes)
+						buf.Set("")
+						a.scratchHistory.recordEdit(a.scratchPanes, side)
+						a.refreshComparison()
+					})
+				compactBtn(c.Key("save-"+sideNames[side]), i18n.T("pane.saveAs"), nil, components.ButtonSecondary, nBytes == 0).
+					OnClick(func() { a.saveScratchAs(side) })
 			})
-
-			compactBtn(c.Key("copy-left"), i18n.T("pane.copy"), nil, components.ButtonSecondary, leftLen == 0).
-				OnClick(func() {
-					c.Services().WriteClipboard(leftBuf.String())
-					a.message = i18n.T("scratch.copiedLeft")
-				})
-
-			compactBtn(c.Key("clear-left"), i18n.T("pane.clear"), nil, components.ButtonSecondary, leftLen == 0).
-				OnClick(func() {
-					a.scratchHistory.sync(a.scratchPanes)
-					leftBuf.Set("")
-					a.scratchHistory.recordEdit(a.scratchPanes, 0)
-					a.refreshComparison()
-				})
-
-			compactBtn(c.Key("save-left"), i18n.T("pane.saveAs"), nil, components.ButtonSecondary, leftLen == 0).
-				OnClick(func() { a.saveScratchAs(0) })
-		})
-
-		// 右侧头部
-		ui.Row(c.Key("scratch-header-right")).Grow(1).Basis(0).MinWidth(0).Height(38).Padding(0, 12).Gap(8).AlignItems(ui.Center).Background(pal.cardBg).Children(func() {
-			sideBadge(c, 1, pal)
-			components.Text(c, i18n.T("pane.rightText")).Bold().FontSize(12).TextColor(pal.sidebarText).SingleLine()
-			stat := i18n.TArgs("scratch.stat", rightLines, rightLen)
-			components.Text(c, stat).FontSize(11).TextColor(t.TextMuted).SingleLine()
-			ui.Box(c).Grow(1)
-			a.renderPaneUndoRedo(c, 1)
-
-			pasteBtn := compactBtn(c.Key("paste-right"), i18n.T("pane.paste"), nil, components.ButtonSecondary, false).
-				Label(i18n.T("pane.pasteRight"))
-			pasteBtn.OnClick(func() {
-				clip := c.Services().ReadClipboard()
-				if clip != "" {
-					rightBuf.Reset(clip)
-					a.scratchHistory.setBaseline(a.scratchPanes, 1, clip)
-					a.scratchHistory.removeSide(&a.scratchHistory.undo, 1)
-					a.scratchHistory.removeSide(&a.scratchHistory.redo, 1)
-					a.scratchHistory.applied[1] = nil
-					a.recompute()
-					a.message = i18n.TArgs("scratch.pastedRight", len(clip))
-				} else {
-					a.message = i18n.T("scratch.clipboardEmpty")
-				}
-			})
-
-			compactBtn(c.Key("copy-right"), i18n.T("pane.copy"), nil, components.ButtonSecondary, rightLen == 0).
-				OnClick(func() {
-					c.Services().WriteClipboard(rightBuf.String())
-					a.message = i18n.T("scratch.copiedRight")
-				})
-
-			compactBtn(c.Key("clear-right"), i18n.T("pane.clear"), nil, components.ButtonSecondary, rightLen == 0).
-				OnClick(func() {
-					a.scratchHistory.sync(a.scratchPanes)
-					rightBuf.Set("")
-					a.scratchHistory.recordEdit(a.scratchPanes, 1)
-					a.refreshComparison()
-				})
-
-			compactBtn(c.Key("save-right"), i18n.T("pane.saveAs"), nil, components.ButtonSecondary, rightLen == 0).
-				OnClick(func() { a.saveScratchAs(1) })
-		})
+		}
 	})
 
 	if leftLen == 0 && rightLen == 0 {
@@ -1690,27 +1607,18 @@ func (a *workspaceState) renderDiffCenter(c *ui.Context, col ui.Element, diff *e
 					if focused {
 						btnBg = pal.cardBg
 					}
-					leftLabel := fmt.Sprintf("%s #%d", i18n.T("action.applyLeft"), band.Index+1)
-					leftBtn := ui.Button(c.Key(fmt.Sprintf("diff-band-left-%d", band.Index)), "").
-						Label(leftLabel).Tooltip(i18n.T("action.applyLeft")).
-						Size(16, 16).Padding(0).Radius(3).
-						Background(btnBg).Border(1, borderCol).
-						Disabled(!leftCanApply)
-					leftBtn.OnClick(func() { a.applyHunk(band.Index, 0) })
-					leftBtn.Children(func() {
-						ui.Icon(c, iconChevronLeft).Size(10, 10).TextColor(pal.leftAccent)
-					})
-
-					rightLabel := fmt.Sprintf("%s #%d", i18n.T("action.applyRight"), band.Index+1)
-					rightBtn := ui.Button(c.Key(fmt.Sprintf("diff-band-right-%d", band.Index)), "").
-						Label(rightLabel).Tooltip(i18n.T("action.applyRight")).
-						Size(16, 16).Padding(0).Radius(3).
-						Background(btnBg).Border(1, borderCol).
-						Disabled(!rightCanApply)
-					rightBtn.OnClick(func() { a.applyHunk(band.Index, 1) })
-					rightBtn.Children(func() {
-						ui.Icon(c, iconChevronRight).Size(10, 10).TextColor(pal.rightAccent)
-					})
+					for side := 0; side < 2; side++ {
+						side := side
+						keyDir, actionKey, icon, col, can := "left", "action.applyLeft", iconChevronLeft, pal.leftAccent, leftCanApply
+						if side == 1 {
+							keyDir, actionKey, icon, col, can = "right", "action.applyRight", iconChevronRight, pal.rightAccent, rightCanApply
+						}
+						btn := ui.Button(c.Key(fmt.Sprintf("diff-band-%s-%d", keyDir, band.Index)), "").
+							Label(fmt.Sprintf("%s #%d", i18n.T(actionKey), band.Index+1)).Tooltip(i18n.T(actionKey)).
+							Size(16, 16).Padding(0).Radius(3).Background(btnBg).Border(1, borderCol).Disabled(!can)
+						btn.OnClick(func() { a.applyHunk(band.Index, side) })
+						btn.Children(func() { ui.Icon(c, icon).Size(10, 10).TextColor(col) })
+					}
 				}
 			})
 		}

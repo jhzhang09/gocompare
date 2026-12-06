@@ -212,23 +212,8 @@ func (a *workspaceState) tableView(c *ui.Context) {
 		}
 
 		// 分页计算
-		const pageSize = 50
 		totalCount := len(filtered)
-		totalPages := (totalCount + pageSize - 1) / pageSize
-		if totalPages == 0 {
-			totalPages = 1
-		}
-		if a.tablePage >= totalPages {
-			a.tablePage = totalPages - 1
-		}
-		if a.tablePage < 0 {
-			a.tablePage = 0
-		}
-		start := a.tablePage * pageSize
-		end := start + pageSize
-		if end > totalCount {
-			end = totalCount
-		}
+		start, end, totalPages := pageRange(&a.tablePage, totalCount, 50)
 
 		// 差异明细列表与分页控件
 		if totalCount > 0 {
@@ -245,22 +230,40 @@ func (a *workspaceState) tableView(c *ui.Context) {
 					a.renderDiffCard(c, filtered[i], pal, t)
 				}
 
-				if totalPages > 1 {
-					ui.Row(c).FillWidth().Padding(4, 0).Gap(8).Children(func() {
-						ui.Box(c).Grow(1)
-						if a.tablePage > 0 {
-							if compactBtn(c, i18n.T("table.pagePrev"), nil, components.ButtonSecondary, false).Clicked() {
-								a.tablePage--
-							}
-						}
-						if a.tablePage < totalPages-1 {
-							if compactBtn(c, i18n.T("table.pageNext"), nil, components.ButtonSecondary, false).Clicked() {
-								a.tablePage++
-							}
-						}
-					})
-				}
+				renderPageNav(c, &a.tablePage, totalPages)
 			})
+		}
+	})
+}
+
+func pageRange(page *int, totalCount, pageSize int) (start, end, totalPages int) {
+	totalPages = max((totalCount+pageSize-1)/pageSize, 1)
+	if *page >= totalPages {
+		*page = totalPages - 1
+	}
+	if *page < 0 {
+		*page = 0
+	}
+	start = *page * pageSize
+	end = min(start+pageSize, totalCount)
+	return start, end, totalPages
+}
+
+func renderPageNav(c *ui.Context, page *int, totalPages int) {
+	if totalPages <= 1 {
+		return
+	}
+	ui.Row(c).FillWidth().Padding(4, 0).Gap(8).Children(func() {
+		ui.Box(c).Grow(1)
+		if *page > 0 {
+			if compactBtn(c, i18n.T("table.pagePrev"), nil, components.ButtonSecondary, false).Clicked() {
+				*page--
+			}
+		}
+		if *page < totalPages-1 {
+			if compactBtn(c, i18n.T("table.pageNext"), nil, components.ButtonSecondary, false).Clicked() {
+				*page++
+			}
 		}
 	})
 }
@@ -280,34 +283,25 @@ func (a *workspaceState) renderDiffCard(c *ui.Context, d table.Diff, pal uiPalet
 		switch d.Kind {
 		case "changed":
 			ui.Row(c).FillWidth().Gap(8).AlignItems(ui.Center).Children(func() {
-				// 左侧单元格
-				ui.Column(c).Grow(1).Basis(0).Padding(6, 8).Radius(4).Background(pal.leftBg).Border(1, pal.leftAccent.Alpha(0.20)).Children(func() {
-					ui.Row(c).Gap(6).AlignItems(ui.Center).Children(func() {
-						sideBadge(c, 0, pal)
-					})
-					if d.Left == "" {
-						ui.Text(c, i18n.T("table.valEmpty")).FontSize(11).TextColor(t.TextMuted)
-					} else {
-						ui.Text(c, d.Left).FontSize(11).TextColor(t.Text)
+				vals := [2]string{d.Left, d.Right}
+				bgs := [2]ui.Color{pal.leftBg, pal.rightBg}
+				accents := [2]ui.Color{pal.leftAccent, pal.rightAccent}
+				for side := 0; side < 2; side++ {
+					if side == 1 {
+						ui.Column(c).Shrink(0).Padding(10, 2).Children(func() {
+							ui.Text(c, "≠").FontSize(13).Bold().TextColor(pal.diffFg)
+						})
 					}
-				})
-
-				// 差异指示
-				ui.Column(c).Shrink(0).Padding(10, 2).Children(func() {
-					ui.Text(c, "≠").FontSize(13).Bold().TextColor(pal.diffFg)
-				})
-
-				// 右侧单元格
-				ui.Column(c).Grow(1).Basis(0).Padding(6, 8).Radius(4).Background(pal.rightBg).Border(1, pal.rightAccent.Alpha(0.20)).Children(func() {
-					ui.Row(c).Gap(6).AlignItems(ui.Center).Children(func() {
-						sideBadge(c, 1, pal)
+					v := vals[side]
+					ui.Column(c).Grow(1).Basis(0).Padding(6, 8).Radius(4).Background(bgs[side]).Border(1, accents[side].Alpha(0.20)).Children(func() {
+						ui.Row(c).Gap(6).AlignItems(ui.Center).Children(func() { sideBadge(c, side, pal) })
+						if v == "" {
+							ui.Text(c, i18n.T("table.valEmpty")).FontSize(11).TextColor(t.TextMuted)
+						} else {
+							ui.Text(c, v).FontSize(11).TextColor(t.Text)
+						}
 					})
-					if d.Right == "" {
-						ui.Text(c, i18n.T("table.valEmpty")).FontSize(11).TextColor(t.TextMuted)
-					} else {
-						ui.Text(c, d.Right).FontSize(11).TextColor(t.Text)
-					}
-				})
+				}
 			})
 		case "sheet_left_only":
 			ui.Text(c, i18n.T("table.sheetMissingRight")).FontSize(11).TextColor(pal.leftAccent)

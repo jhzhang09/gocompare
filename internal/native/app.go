@@ -292,6 +292,14 @@ type workspaceState struct {
 	inlineDiff        bool
 	modeSessions      map[int]*modeSession
 	closedDirs        map[string]bool
+	closedDirsVer     uint64
+	dirVisCache       []compare.Entry
+	dirVisRowsLen     int
+	dirVisRowsFirst   *compare.Entry
+	dirVisOnlyDiff    bool
+	dirVisSearch      string
+	dirVisClosedVer   uint64
+	dirVisValid       bool
 	dirSearch         string
 	directoryOptions  compare.ScanOptions
 	allowMissing      bool
@@ -827,14 +835,22 @@ func (a *workspaceState) save(side int) {
 		})
 	})
 }
-func (a *workspaceState) apply(side int) {
+func (a *workspaceState) canApply() (panes [2]*pane, diff *editor.DiffState, ok bool) {
 	if a.ignoreBlankLines {
 		a.message = i18n.T("status.blankReadOnly")
-		return
+		return panes, nil, false
 	}
-	diff := a.activeDiff()
-	panes := a.activePanes()
+	diff = a.activeDiff()
+	panes = a.activePanes()
 	if a.busy || a.compareRunning || a.compareErr != nil || panes[0] == nil || !diff.ComparisonReady() {
+		return panes, diff, false
+	}
+	return panes, diff, true
+}
+
+func (a *workspaceState) apply(side int) {
+	panes, diff, ok := a.canApply()
+	if !ok {
 		return
 	}
 	if panes[side].file != nil && panes[side].file.ReadOnly() {
@@ -846,28 +862,18 @@ func (a *workspaceState) apply(side int) {
 		a.message = i18n.T("status.selectHunk")
 		return
 	}
-	i := -1
+	i := 0
 	if a.hunkFocus > 0 && a.hunkFocus <= len(hunks) {
 		i = a.hunkFocus - 1
 	} else if cur, inside := diff.CurrentHunk(); inside && cur >= 0 && cur < len(hunks) {
 		i = cur
-	} else {
-		i = 0
 	}
 	a.applyHunk(i, side)
 }
 
 func (a *workspaceState) applyHunk(i int, side int) {
-	if a.ignoreBlankLines {
-		a.message = i18n.T("status.blankReadOnly")
-		return
-	}
-	diff := a.activeDiff()
-	panes := a.activePanes()
-	if a.busy || a.compareRunning || a.compareErr != nil || panes[0] == nil || !diff.ComparisonReady() {
-		return
-	}
-	if side < 0 || side > 1 || panes[side] == nil {
+	panes, diff, ok := a.canApply()
+	if !ok || side < 0 || side > 1 || panes[side] == nil {
 		return
 	}
 	if panes[side].file != nil && panes[side].file.ReadOnly() {
@@ -937,6 +943,18 @@ func (a *workspaceState) canRestore() bool {
 	return a.canRestoreSide(0) || a.canRestoreSide(1)
 }
 
+func (a *workspaceState) resetSideToBaseline(panes [2]*pane, h *editHistory, side int) {
+	baseText := h.baseline[side]
+	if a.kind == kindFile && panes[side].file != nil {
+		baseText = panes[side].file.Text
+	}
+	panes[side].buffer.Reset(baseText)
+	h.setBaseline(panes, side, baseText)
+	h.removeSide(&h.undo, side)
+	h.removeSide(&h.redo, side)
+	h.applied[side] = nil
+}
+
 func (a *workspaceState) restoreSide(side int) {
 	if a.ignoreBlankLines {
 		a.message = i18n.T("status.blankReadOnly")
@@ -955,15 +973,7 @@ func (a *workspaceState) restoreSide(side int) {
 	}
 	h := a.activeHistory()
 	h.sync(panes)
-	baseText := h.baseline[side]
-	if a.kind == kindFile && panes[side].file != nil {
-		baseText = panes[side].file.Text
-	}
-	panes[side].buffer.Reset(baseText)
-	h.setBaseline(panes, side, baseText)
-	h.removeSide(&h.undo, side)
-	h.removeSide(&h.redo, side)
-	h.applied[side] = nil
+	a.resetSideToBaseline(panes, h, side)
 	a.hunkFocus = 0
 	a.pendingFocusHunk = 0
 	a.recompute()
@@ -990,21 +1000,10 @@ func (a *workspaceState) restoreAll() {
 	h.sync(panes)
 	var restored [2]bool
 	for side := 0; side < 2; side++ {
-		if !a.canRestoreSide(side) {
+		if !a.canRestoreSide(side) || (panes[side].file != nil && panes[side].file.ReadOnly()) {
 			continue
 		}
-		if panes[side].file != nil && panes[side].file.ReadOnly() {
-			continue
-		}
-		baseText := h.baseline[side]
-		if a.kind == kindFile && panes[side].file != nil {
-			baseText = panes[side].file.Text
-		}
-		panes[side].buffer.Reset(baseText)
-		h.setBaseline(panes, side, baseText)
-		h.removeSide(&h.undo, side)
-		h.removeSide(&h.redo, side)
-		h.applied[side] = nil
+		a.resetSideToBaseline(panes, h, side)
 		restored[side] = true
 	}
 	if !restored[0] && !restored[1] {
@@ -1023,7 +1022,10 @@ func (a *workspaceState) restoreAll() {
 	}
 }
 
-func (a *workspaceState) undoSide(side int) {
+func (a *workspaceState) undoSide(side int) { a.stepSide(side, false) }
+func (a *workspaceState) redoSide(side int) { a.stepSide(side, true) }
+
+func (a *workspaceState) stepSide(side int, isRedo bool) {
 	if a.ignoreBlankLines {
 		a.message = i18n.T("status.blankReadOnly")
 		return
@@ -1038,42 +1040,32 @@ func (a *workspaceState) undoSide(side int) {
 	}
 	h := a.activeHistory()
 	h.sync(panes)
-	if !panes[side].buffer.Undo() {
+	var ok bool
+	if isRedo {
+		ok = panes[side].buffer.Redo()
+	} else {
+		ok = panes[side].buffer.Undo()
+	}
+	if !ok {
 		return
 	}
 	h.versions[side] = panes[side].buffer.Version()
-	h.popLastSide(&h.undo, side)
-	h.redo = append(h.redo, side)
+	if isRedo {
+		h.popLastSide(&h.redo, side)
+		h.undo = append(h.undo, side)
+		a.message = i18n.T([]string{"status.redoneLeft", "status.redoneRight"}[side])
+	} else {
+		h.popLastSide(&h.undo, side)
+		h.redo = append(h.redo, side)
+		a.message = i18n.T([]string{"status.undoneLeft", "status.undoneRight"}[side])
+	}
 	a.refreshComparison()
-	a.message = i18n.T([]string{"status.undoneLeft", "status.undoneRight"}[side])
 }
 
-func (a *workspaceState) redoSide(side int) {
-	if a.ignoreBlankLines {
-		a.message = i18n.T("status.blankReadOnly")
-		return
-	}
-	panes, _ := a.basePanes()
-	if a.busy || side < 0 || side > 1 || panes[side] == nil {
-		return
-	}
-	if panes[side].file != nil && panes[side].file.ReadOnly() {
-		a.err = document.ErrReadOnly.Error()
-		return
-	}
-	h := a.activeHistory()
-	h.sync(panes)
-	if !panes[side].buffer.Redo() {
-		return
-	}
-	h.versions[side] = panes[side].buffer.Version()
-	h.popLastSide(&h.redo, side)
-	h.undo = append(h.undo, side)
-	a.refreshComparison()
-	a.message = i18n.T([]string{"status.redoneLeft", "status.redoneRight"}[side])
-}
+func (a *workspaceState) undo() { a.stepHistory(false) }
+func (a *workspaceState) redo() { a.stepHistory(true) }
 
-func (a *workspaceState) undo() {
+func (a *workspaceState) stepHistory(isRedo bool) {
 	if a.ignoreBlankLines {
 		a.message = i18n.T("status.blankReadOnly")
 		return
@@ -1083,107 +1075,62 @@ func (a *workspaceState) undo() {
 		return
 	}
 	if a.kind == kindFile && a.mode > 0 {
-		a.undoSide(a.mode - 1)
+		a.stepSide(a.mode-1, isRedo)
 		return
 	}
 	h := a.activeHistory()
 	h.sync(panes)
-	for len(h.undo) > 0 {
-		last := h.undo[len(h.undo)-1]
+	src, dst := &h.undo, &h.redo
+	canFn := func(b *editor.Buffer) bool { return b.CanUndo() }
+	if isRedo {
+		src, dst = &h.redo, &h.undo
+		canFn = func(b *editor.Buffer) bool { return b.CanRedo() }
+	}
+	for len(*src) > 0 {
+		last := (*src)[len(*src)-1]
 		if last == 2 {
-			h.undo = h.undo[:len(h.undo)-1]
-			u0 := panes[0].buffer.CanUndo() && (panes[0].file == nil || !panes[0].file.ReadOnly())
-			u1 := panes[1].buffer.CanUndo() && (panes[1].file == nil || !panes[1].file.ReadOnly())
-			if u0 && u1 {
-				panes[0].buffer.Undo()
-				panes[1].buffer.Undo()
+			*src = (*src)[:len(*src)-1]
+			c0 := canFn(panes[0].buffer) && (panes[0].file == nil || !panes[0].file.ReadOnly())
+			c1 := canFn(panes[1].buffer) && (panes[1].file == nil || !panes[1].file.ReadOnly())
+			if c0 && c1 {
+				if isRedo {
+					panes[0].buffer.Redo()
+					panes[1].buffer.Redo()
+					a.message = i18n.T("status.redone")
+				} else {
+					panes[0].buffer.Undo()
+					panes[1].buffer.Undo()
+					a.message = i18n.T("status.undone")
+				}
 				h.versions[0] = panes[0].buffer.Version()
 				h.versions[1] = panes[1].buffer.Version()
-				h.redo = append(h.redo, 2)
+				*dst = append(*dst, 2)
 				a.refreshComparison()
-				a.message = i18n.T("status.undone")
 				return
 			}
-			if u0 {
-				h.undo = append(h.undo, 0)
-				a.undoSide(0)
+			if c0 {
+				*src = append(*src, 0)
+				a.stepSide(0, isRedo)
 				return
 			}
-			if u1 {
-				h.undo = append(h.undo, 1)
-				a.undoSide(1)
+			if c1 {
+				*src = append(*src, 1)
+				a.stepSide(1, isRedo)
 				return
 			}
 			continue
 		}
-		if last >= 0 && last <= 1 && panes[last].buffer.CanUndo() {
-			a.undoSide(last)
+		if last >= 0 && last <= 1 && canFn(panes[last].buffer) {
+			a.stepSide(last, isRedo)
 			return
 		}
-		h.undo = h.undo[:len(h.undo)-1]
+		*src = (*src)[:len(*src)-1]
 	}
 	active := int(diff.ActiveSide())
-	if panes[active].buffer.CanUndo() {
-		a.undoSide(active)
-	} else if panes[1-active].buffer.CanUndo() {
-		a.undoSide(1 - active)
-	}
-}
-
-func (a *workspaceState) redo() {
-	if a.ignoreBlankLines {
-		a.message = i18n.T("status.blankReadOnly")
-		return
-	}
-	panes, diff := a.basePanes()
-	if a.busy || panes[0] == nil || panes[1] == nil {
-		return
-	}
-	if a.kind == kindFile && a.mode > 0 {
-		a.redoSide(a.mode - 1)
-		return
-	}
-	h := a.activeHistory()
-	h.sync(panes)
-	for len(h.redo) > 0 {
-		last := h.redo[len(h.redo)-1]
-		if last == 2 {
-			h.redo = h.redo[:len(h.redo)-1]
-			r0 := panes[0].buffer.CanRedo() && (panes[0].file == nil || !panes[0].file.ReadOnly())
-			r1 := panes[1].buffer.CanRedo() && (panes[1].file == nil || !panes[1].file.ReadOnly())
-			if r0 && r1 {
-				panes[0].buffer.Redo()
-				panes[1].buffer.Redo()
-				h.versions[0] = panes[0].buffer.Version()
-				h.versions[1] = panes[1].buffer.Version()
-				h.undo = append(h.undo, 2)
-				a.refreshComparison()
-				a.message = i18n.T("status.redone")
-				return
-			}
-			if r0 {
-				h.redo = append(h.redo, 0)
-				a.redoSide(0)
-				return
-			}
-			if r1 {
-				h.redo = append(h.redo, 1)
-				a.redoSide(1)
-				return
-			}
-			continue
-		}
-		if last >= 0 && last <= 1 && panes[last].buffer.CanRedo() {
-			a.redoSide(last)
-			return
-		}
-		h.redo = h.redo[:len(h.redo)-1]
-	}
-	active := int(diff.ActiveSide())
-	if panes[active].buffer.CanRedo() {
-		a.redoSide(active)
-	} else if panes[1-active].buffer.CanRedo() {
-		a.redoSide(1 - active)
+	if canFn(panes[active].buffer) {
+		a.stepSide(active, isRedo)
+	} else if canFn(panes[1-active].buffer) {
+		a.stepSide(1-active, isRedo)
 	}
 }
 
@@ -1365,10 +1312,6 @@ func (a *workspaceState) setIgnoreBlankLines(enabled bool) {
 	}
 }
 
-func (a *workspaceState) toggleIgnoreBlankLines() {
-	a.setIgnoreBlankLines(!a.ignoreBlankLines)
-}
-
 func (a *workspaceState) setInlineDiff(enabled bool) {
 	a.inlineDiff = enabled
 	inline := editor.DiffInlineNone
@@ -1487,6 +1430,7 @@ func (a *workspaceState) restoreModeSession(kind int) bool {
 	a.compareTime = sess.compareTime
 	a.followLinks = sess.followLinks
 	a.closedDirs = sess.closedDirs
+	a.closedDirsVer++
 	a.directoryOptions = sess.directoryOptions
 	a.mergeBase = sess.mergeBase
 	a.mergeOutput = sess.mergeOutput

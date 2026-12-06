@@ -11,17 +11,8 @@ import (
 
 // EqualFiles 流式比较两个普通文件的原始字节；错误不会被视为相同。
 func EqualFiles(ctx context.Context, left, right string) (bool, error) {
-	for _, path := range []string{left, right} {
-		if err := ctx.Err(); err != nil {
-			return false, err
-		}
-		info, err := os.Stat(path)
-		if err != nil {
-			return false, err
-		}
-		if !info.Mode().IsRegular() {
-			return false, fmt.Errorf("not a regular file: %s", path)
-		}
+	if err := ctx.Err(); err != nil {
+		return false, err
 	}
 	a, err := os.Open(left)
 	if err != nil {
@@ -33,14 +24,25 @@ func EqualFiles(ctx context.Context, left, right string) (bool, error) {
 		return false, err
 	}
 	defer b.Close()
-	for _, f := range []*os.File{a, b} {
-		st, err := f.Stat()
-		if err != nil {
-			return false, err
-		}
-		if !st.Mode().IsRegular() {
-			return false, fmt.Errorf("not a regular file: %s", f.Name())
-		}
+	stA, err := a.Stat()
+	if err != nil {
+		return false, err
+	}
+	if !stA.Mode().IsRegular() {
+		return false, fmt.Errorf("not a regular file: %s", left)
+	}
+	stB, err := b.Stat()
+	if err != nil {
+		return false, err
+	}
+	if !stB.Mode().IsRegular() {
+		return false, fmt.Errorf("not a regular file: %s", right)
+	}
+	if os.SameFile(stA, stB) {
+		return true, nil
+	}
+	if stA.Size() != stB.Size() {
+		return false, nil
 	}
 	return equalReaders(ctx, a, b)
 }

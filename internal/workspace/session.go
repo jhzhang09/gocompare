@@ -114,26 +114,5 @@ func Write(path string, s Session) error {
 		return err
 	}
 	data = append(data, '\n')
-	if st, err := os.Lstat(path); err == nil && !st.Mode().IsRegular() {
-		return errors.New("session target is not a regular file")
-	} else if err != nil && !os.IsNotExist(err) {
-		return err
-	}
-	f, err := os.CreateTemp(filepath.Dir(path), ".gocompare-session-*")
-	if err != nil {
-		return err
-	}
-	name := f.Name()
-	defer os.Remove(name)
-	if _, err = f.Write(data); err == nil {
-		err = f.Sync()
-	}
-	closeErr := f.Close()
-	if err == nil {
-		err = closeErr
-	}
-	if err != nil {
-		return err
-	}
-	return os.Rename(name, path)
+	return writeAtomic(path, data)
 }

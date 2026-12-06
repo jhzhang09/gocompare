@@ -7,8 +7,10 @@ import (
 	"os"
 	"path"
 	"path/filepath"
+	"runtime"
 	"sort"
 	"strings"
+	"sync"
 )
 
 // Status 区分相同、不同、单侧存在和错误；读取失败不能标为相同。
@@ -101,6 +103,7 @@ func CompareSources(ctx context.Context, left, right Source, opt ScanOptions) ([
 	}
 	sort.Strings(paths)
 	result := make([]Entry, 0, len(paths))
+	var contentIndices []int
 	for _, path := range paths {
 		if err = ctx.Err(); err != nil {
 			return nil, err
@@ -138,11 +141,7 @@ func CompareSources(ctx context.Context, left, right Source, opt ScanOptions) ([
 		case attributeDiffers(opt, x, y):
 			row.Status = Different
 		default:
-			var equal bool
-			equal, err = equalSources(ctx, left, right, path)
-			if err == nil && !equal {
-				row.Status = Different
-			}
+			contentIndices = append(contentIndices, len(result))
 		}
 		if err != nil {
 			if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
@@ -153,6 +152,71 @@ func CompareSources(ctx context.Context, left, right Source, opt ScanOptions) ([
 			err = nil
 		}
 		result = append(result, row)
+	}
+	if len(contentIndices) > 0 {
+		_, lLocal := left.(localSource)
+		_, rLocal := right.(localSource)
+		workers := 1
+		if lLocal && rLocal && len(contentIndices) > 1 {
+			workers = min(runtime.GOMAXPROCS(0), 8, len(contentIndices))
+		}
+		if workers == 1 {
+			for _, idx := range contentIndices {
+				equal, cErr := equalSources(ctx, left, right, result[idx].Path)
+				if cErr != nil {
+					if errors.Is(cErr, context.Canceled) || errors.Is(cErr, context.DeadlineExceeded) {
+						return nil, cErr
+					}
+					result[idx].Status = Failed
+					result[idx].Error = cErr.Error()
+				} else if !equal {
+					result[idx].Status = Different
+				}
+			}
+		} else {
+			ctxPool, cancelPool := context.WithCancel(ctx)
+			defer cancelPool()
+			jobs := make(chan int, len(contentIndices))
+			for _, idx := range contentIndices {
+				jobs <- idx
+			}
+			close(jobs)
+			var cancelErr error
+			var errOnce sync.Once
+			var wg sync.WaitGroup
+			for w := 0; w < workers; w++ {
+				wg.Add(1)
+				go func() {
+					defer wg.Done()
+					for idx := range jobs {
+						if ctxPool.Err() != nil {
+							return
+						}
+						equal, cErr := equalSources(ctxPool, left, right, result[idx].Path)
+						if cErr != nil {
+							if errors.Is(cErr, context.Canceled) || errors.Is(cErr, context.DeadlineExceeded) {
+								errOnce.Do(func() {
+									cancelErr = cErr
+									cancelPool()
+								})
+								return
+							}
+							result[idx].Status = Failed
+							result[idx].Error = cErr.Error()
+						} else if !equal {
+							result[idx].Status = Different
+						}
+					}
+				}()
+			}
+			wg.Wait()
+			if cancelErr != nil {
+				return nil, cancelErr
+			}
+			if err := ctx.Err(); err != nil {
+				return nil, err
+			}
+		}
 	}
 	// 子项差异向共同父目录汇总；单侧目录保留单侧状态，错误优先于差异。
 	byPath := map[string]int{}
@@ -175,7 +239,9 @@ func CompareSources(ctx context.Context, left, right Source, opt ScanOptions) ([
 			}
 			if row.Status == Failed {
 				p.Status = Failed
-				p.Error = "descendant could not be compared"
+				if p.Error == "" {
+					p.Error = "descendant could not be compared"
+				}
 			}
 		}
 	}
@@ -244,7 +310,10 @@ func scan(ctx context.Context, root string, opt ScanOptions) (map[string]*Metada
 			if err != nil {
 				return err
 			}
-			info, infoErr := os.Lstat(full)
+			if !include && !opt.KeepParents && item.Type() != 0 && !item.IsDir() && item.Type()&os.ModeSymlink == 0 {
+				continue
+			}
+			info, infoErr := item.Info()
 			m := &Metadata{}
 			if infoErr != nil {
 				m.Error = infoErr.Error()
@@ -276,6 +345,7 @@ func scan(ctx context.Context, root string, opt ScanOptions) (map[string]*Metada
 						return err
 					}
 					m.Error = err.Error()
+					result[childRel] = m
 				}
 			}
 		}

@@ -149,8 +149,9 @@ func IsNewer(remoteVer, currentVer string) bool {
 // parseSemver 拆出数字段和预发布标识段。
 func parseSemver(v string) ([]int, []string, bool) {
 	v = strings.TrimSpace(v)
-	v = strings.TrimPrefix(v, "v")
-	v = strings.TrimPrefix(v, "V")
+	if strings.HasPrefix(v, "v") || strings.HasPrefix(v, "V") {
+		v = v[1:]
+	}
 	if idx := strings.IndexByte(v, '+'); idx >= 0 {
 		v = v[:idx]
 	}
@@ -160,6 +161,11 @@ func parseSemver(v string) ([]int, []string, bool) {
 			return nil, nil, false
 		}
 		pre = strings.Split(v[idx+1:], ".")
+		for _, id := range pre {
+			if id == "" {
+				return nil, nil, false
+			}
+		}
 		v = v[:idx]
 	}
 	var nums []int
@@ -171,6 +177,19 @@ func parseSemver(v string) ([]int, []string, bool) {
 		nums = append(nums, n)
 	}
 	return nums, pre, len(nums) > 0
+}
+
+func parsePrereleaseNum(s string) (int, bool) {
+	if s == "" {
+		return 0, false
+	}
+	for i := 0; i < len(s); i++ {
+		if s[i] < '0' || s[i] > '9' {
+			return 0, false
+		}
+	}
+	n, err := strconv.Atoi(s)
+	return n, err == nil
 }
 
 // comparePrerelease 按 SemVer 第 11 条比较：无预发布标识的版本更高；
@@ -185,19 +204,19 @@ func comparePrerelease(a, b []string) int {
 		return -1
 	}
 	for i := 0; i < min(len(a), len(b)); i++ {
-		an, aErr := strconv.Atoi(a[i])
-		bn, bErr := strconv.Atoi(b[i])
+		an, aNum := parsePrereleaseNum(a[i])
+		bn, bNum := parsePrereleaseNum(b[i])
 		switch {
-		case aErr == nil && bErr == nil:
+		case aNum && bNum:
 			if an != bn {
 				if an > bn {
 					return 1
 				}
 				return -1
 			}
-		case aErr == nil:
+		case aNum:
 			return -1
-		case bErr == nil:
+		case bNum:
 			return 1
 		default:
 			if c := strings.Compare(a[i], b[i]); c != 0 {

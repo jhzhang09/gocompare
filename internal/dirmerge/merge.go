@@ -161,6 +161,9 @@ func Write(ctx context.Context, dest string, decisions []Decision) error {
 	if len(entries) != 0 {
 		return fmt.Errorf("destination must be empty")
 	}
+	if err := validateWriteTargets(decisions); err != nil {
+		return err
+	}
 	for _, item := range decisions {
 		if err := ctx.Err(); err != nil {
 			return err
@@ -186,6 +189,51 @@ func Write(ctx context.Context, dest string, decisions []Decision) error {
 			continue
 		}
 		if err := writeNew(root, rel, item.Data); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func validateWriteTargets(decisions []Decision) error {
+	files := make(map[string]bool, len(decisions))
+	dirs := make(map[string]bool, len(decisions))
+	addTarget := func(p string) error {
+		if files[p] || dirs[p] {
+			return fmt.Errorf("conflicting output path: %s", p)
+		}
+		files[p] = true
+		for dir := filepath.Dir(p); dir != "." && dir != ""; dir = filepath.Dir(dir) {
+			if files[dir] {
+				return fmt.Errorf("file/directory path conflict: %s", dir)
+			}
+			dirs[dir] = true
+		}
+		return nil
+	}
+	for _, item := range decisions {
+		if item.Kind == KindDelete {
+			continue
+		}
+		rel := filepath.FromSlash(item.Path)
+		if !filepath.IsLocal(rel) || filepath.Clean(rel) == "." {
+			return fmt.Errorf("invalid decision path: %s", item.Path)
+		}
+		clean := filepath.Clean(rel)
+		if item.Kind == KindConflict && item.Data == nil {
+			if item.Left != nil {
+				if err := addTarget(clean + ".left"); err != nil {
+					return err
+				}
+			}
+			if item.Right != nil {
+				if err := addTarget(clean + ".right"); err != nil {
+					return err
+				}
+			}
+			continue
+		}
+		if err := addTarget(clean); err != nil {
 			return err
 		}
 	}

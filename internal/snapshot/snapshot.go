@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math"
 	"os"
 	"path/filepath"
 )
@@ -68,22 +69,31 @@ func Decode(data []byte) ([]Node, error) {
 		if err != nil {
 			return nil, err
 		}
+		if flag > 1 {
+			return nil, errors.New("invalid snapshot node flag")
+		}
 		var size uint64
 		var n uint32
 		if err = binary.Read(r, binary.LittleEndian, &size); err != nil {
 			return nil, err
 		}
+		if size > math.MaxInt64 {
+			return nil, errors.New("invalid snapshot node size")
+		}
 		if err = binary.Read(r, binary.LittleEndian, &n); err != nil {
 			return nil, err
 		}
-		if n > 1<<20 {
-			return nil, errors.New("snapshot path too long")
+		if n > 1<<20 || int(n) > r.Len() {
+			return nil, errors.New("invalid snapshot path length")
 		}
 		path := make([]byte, n)
 		if _, err = io.ReadFull(r, path); err != nil {
 			return nil, err
 		}
 		out = append(out, Node{Path: string(path), Dir: flag == 1, Size: int64(size)})
+	}
+	if r.Len() != 0 {
+		return nil, errors.New("unexpected trailing snapshot data")
 	}
 	return out, nil
 }

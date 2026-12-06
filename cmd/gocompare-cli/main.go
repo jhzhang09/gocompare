@@ -47,143 +47,117 @@ func run(args []string, out, stderr io.Writer) int {
 		fmt.Fprintln(out, "Usage: gocompare-cli <left-file> <right-file>\nDirectory report: gocompare-cli dir [--filter pattern] [--compare-mode] [--compare-time] [--links record|follow] <left-dir> <right-dir>\nSync preview: gocompare-cli preview <mode> <left-dir> <right-dir>\nSync: gocompare-cli sync [--mode mode] [--apply --backup-dir path] <left-dir> <right-dir>\nRestore: gocompare-cli restore <journal.json>\nMerge: gocompare-cli merge [--base file] [--output file] <left-file> <right-file>\nDirMerge: gocompare-cli dirmerge [--base dir] [--output dir] <left-dir> <right-dir>\nTable: gocompare-cli table [--keys cols] [--map cols] [--tolerance tol] <left-file> <right-file>\nRemote: gocompare-cli remote [--timeout 2m] [--known-hosts file] [--identity key] <read|write|delete|compare> <url> [local-file-or-url2]\nArchive: gocompare-cli archive <list|compare|pack> ...\nSnapshot: gocompare-cli snapshot <create|list|compare> ...\nDocText: gocompare-cli doctext <file>\nCheckUpdate: gocompare-cli check-update [--url custom-url]\nHex: gocompare-cli hex <left-file> <right-file>\nPicture: gocompare-cli picture <left-image> <right-image>\nMedia: gocompare-cli media <file>\nPE: gocompare-cli pe <left-file> <right-file>\nRegistry: gocompare-cli reg <left.reg> <right.reg>\nExtend: gocompare-cli extend <spec.json> <path> [path]\nGit: gocompare-cli difftool <left-file> <right-file> | mergetool [--base file] [--output file] <left-file> <right-file>\nScript: gocompare-cli script <file>\nReport: gocompare-cli report --title text --input file --output file\nPaginate: gocompare-cli paginate --width N --rows N --input file\nWorkspace: gocompare-cli workspace save <bundle> <session>...\nVersion: gocompare-cli --version\nExit codes: 0 equal or clean, 1 different or conflicts, 2 error")
 		return 0
 	}
-	if len(args) > 0 && (args[0] == "check-update" || args[0] == "update") {
-		return checkUpdateCmd(args[1:], out, stderr)
-	}
-	if len(args) > 0 && args[0] == "acl" {
-		return aclCmd(args[1:], out, stderr)
-	}
-	if len(args) > 0 && args[0] == "table" {
-		return tableFiles(args[1:], out, stderr)
-	}
-	if len(args) > 0 && args[0] == "remote" {
-		return remoteCmd(args[1:], out, stderr)
-	}
-	if len(args) > 0 && args[0] == "archive" {
-		return archiveCmd(args[1:], out, stderr)
-	}
-	if len(args) > 0 && args[0] == "snapshot" {
-		return snapshotCmd(args[1:], out, stderr)
-	}
-	if len(args) > 0 && args[0] == "doctext" {
-		return doctextCmd(args[1:], out, stderr)
-	}
-	if len(args) > 0 && args[0] == "dirmerge" {
-		return dirMergeCmd(args[1:], out, stderr)
-	}
-	if len(args) > 0 && args[0] == "hex" {
-		return hexFiles(args[1:], out, stderr)
-	}
-	if len(args) > 0 && args[0] == "picture" {
-		return pictureFiles(args[1:], out, stderr)
-	}
-	if len(args) > 0 && args[0] == "media" {
-		return mediaFile(args[1:], out, stderr)
-	}
-	if len(args) > 0 && args[0] == "pe" {
-		return peFiles(args[1:], out, stderr)
-	}
-	if len(args) > 0 && args[0] == "reg" {
-		return regFiles(args[1:], out, stderr)
-	}
-	if len(args) > 0 && args[0] == "extend" {
-		return extendFile(args[1:], out, stderr)
-	}
-	if len(args) > 0 && args[0] == "script" {
-		return scriptFile(args[1:], out, stderr)
-	}
-	if len(args) > 0 && args[0] == "report" {
-		return reportFile(args[1:], out, stderr)
-	}
-	if len(args) > 0 && args[0] == "paginate" {
-		return paginateFile(args[1:], out, stderr)
-	}
-	if len(args) > 0 && args[0] == "workspace" {
-		return workspaceCmd(args[1:], out, stderr)
-	}
-	if len(args) > 0 && args[0] == "mergetool" {
-		return mergeFiles(args[1:], out, stderr, true)
-	}
-	if len(args) > 0 && args[0] == "difftool" {
-		args = args[1:]
-	}
-	if len(args) > 0 && args[0] == "restore" {
-		if len(args) != 2 {
-			fmt.Fprintln(stderr, "Usage: gocompare-cli restore <journal.json>")
-			return 2
-		}
-		report, err := operations.Restore(context.Background(), args[1])
-		if writeErr := json.NewEncoder(out).Encode(report); writeErr != nil {
-			return 2
-		}
-		if err != nil {
-			fmt.Fprintln(stderr, err)
-			return 2
-		}
-		return 0
-	}
-	if len(args) > 0 && args[0] == "merge" {
-		return mergeFiles(args[1:], out, stderr, false)
-	}
-	if len(args) > 0 && args[0] == "sync" {
-		flags := flag.NewFlagSet("sync", flag.ContinueOnError)
-		flags.SetOutput(stderr)
-		mode := flags.String("mode", "update-right", "sync mode")
-		apply := flags.Bool("apply", false, "execute the previewed operations")
-		backup := flags.String("backup-dir", "", "backup and journal directory outside both roots")
-		if err := flags.Parse(args[1:]); err != nil {
-			return 2
-		}
-		if flags.NArg() != 2 {
-			fmt.Fprintln(stderr, "Usage: gocompare-cli sync [--mode mode] [--apply --backup-dir path] <left-dir> <right-dir>")
-			return 2
-		}
-		if *apply && *backup == "" {
-			fmt.Fprintln(stderr, "--backup-dir is required with --apply")
-			return 2
-		}
-		p, err := operations.Preview(context.Background(), flags.Arg(0), flags.Arg(1), operations.Mode(*mode))
-		if err != nil {
-			fmt.Fprintln(stderr, err)
-			return 2
-		}
-		if !*apply {
-			if err = json.NewEncoder(out).Encode(p); err != nil {
+	if len(args) > 0 {
+		switch args[0] {
+		case "check-update", "update":
+			return checkUpdateCmd(args[1:], out, stderr)
+		case "acl":
+			return aclCmd(args[1:], out, stderr)
+		case "table":
+			return tableFiles(args[1:], out, stderr)
+		case "remote":
+			return remoteCmd(args[1:], out, stderr)
+		case "archive":
+			return archiveCmd(args[1:], out, stderr)
+		case "snapshot":
+			return snapshotCmd(args[1:], out, stderr)
+		case "doctext":
+			return doctextCmd(args[1:], out, stderr)
+		case "dirmerge":
+			return dirMergeCmd(args[1:], out, stderr)
+		case "hex":
+			return hexFiles(args[1:], out, stderr)
+		case "picture":
+			return pictureFiles(args[1:], out, stderr)
+		case "media":
+			return mediaFile(args[1:], out, stderr)
+		case "pe":
+			return peFiles(args[1:], out, stderr)
+		case "reg":
+			return regFiles(args[1:], out, stderr)
+		case "extend":
+			return extendFile(args[1:], out, stderr)
+		case "script":
+			return scriptFile(args[1:], out, stderr)
+		case "report":
+			return reportFile(args[1:], out, stderr)
+		case "paginate":
+			return paginateFile(args[1:], out, stderr)
+		case "workspace":
+			return workspaceCmd(args[1:], out, stderr)
+		case "mergetool":
+			return mergeFiles(args[1:], out, stderr, true)
+		case "difftool":
+			args = args[1:]
+		case "restore":
+			if len(args) != 2 {
+				fmt.Fprintln(stderr, "Usage: gocompare-cli restore <journal.json>")
 				return 2
 			}
-			if len(p.Actions) > 0 {
-				return 1
+			report, err := operations.Restore(context.Background(), args[1])
+			if writeErr := json.NewEncoder(out).Encode(report); writeErr != nil {
+				return 2
+			}
+			return execErr(stderr, 0, err)
+		case "merge":
+			return mergeFiles(args[1:], out, stderr, false)
+		case "sync":
+			flags := flag.NewFlagSet("sync", flag.ContinueOnError)
+			flags.SetOutput(stderr)
+			mode := flags.String("mode", "update-right", "sync mode")
+			apply := flags.Bool("apply", false, "execute the previewed operations")
+			backup := flags.String("backup-dir", "", "backup and journal directory outside both roots")
+			if err := flags.Parse(args[1:]); err != nil {
+				return 2
+			}
+			if flags.NArg() != 2 {
+				fmt.Fprintln(stderr, "Usage: gocompare-cli sync [--mode mode] [--apply --backup-dir path] <left-dir> <right-dir>")
+				return 2
+			}
+			if *apply && *backup == "" {
+				fmt.Fprintln(stderr, "--backup-dir is required with --apply")
+				return 2
+			}
+			p, err := operations.Preview(context.Background(), flags.Arg(0), flags.Arg(1), operations.Mode(*mode))
+			if err != nil {
+				return execErr(stderr, 2, err)
+			}
+			if !*apply {
+				if err = json.NewEncoder(out).Encode(p); err != nil {
+					return 2
+				}
+				if len(p.Actions) > 0 {
+					return 1
+				}
+				return 0
+			}
+			report, err := operations.Execute(context.Background(), p, *backup)
+			writeErr := json.NewEncoder(out).Encode(report)
+			if err != nil {
+				return execErr(stderr, 2, err)
+			}
+			if writeErr != nil {
+				return 2
 			}
 			return 0
+		case "preview":
+			if len(args) == 4 {
+				plan, err := operations.Preview(context.Background(), args[2], args[3], operations.Mode(args[1]))
+				if err != nil {
+					fmt.Fprintln(stderr, "GoCompare:", err)
+					return 2
+				}
+				if err = json.NewEncoder(out).Encode(plan); err != nil {
+					return execErr(stderr, 2, err)
+				}
+				if len(plan.Actions) > 0 {
+					return 1
+				}
+				return 0
+			}
+		case "dir":
+			return dirFiles(args[1:], out, stderr)
 		}
-		report, err := operations.Execute(context.Background(), p, *backup)
-		writeErr := json.NewEncoder(out).Encode(report)
-		if err != nil {
-			fmt.Fprintln(stderr, err)
-			return 2
-		}
-		if writeErr != nil {
-			return 2
-		}
-		return 0
-	}
-	if len(args) == 4 && args[0] == "preview" {
-		plan, err := operations.Preview(context.Background(), args[2], args[3], operations.Mode(args[1]))
-		if err != nil {
-			fmt.Fprintln(stderr, "GoCompare:", err)
-			return 2
-		}
-		if err = json.NewEncoder(out).Encode(plan); err != nil {
-			fmt.Fprintln(stderr, err)
-			return 2
-		}
-		if len(plan.Actions) > 0 {
-			return 1
-		}
-		return 0
-	}
-	if len(args) > 0 && args[0] == "dir" {
-		return dirFiles(args[1:], out, stderr)
 	}
 	if len(args) != 2 {
 		fmt.Fprintln(stderr, "Usage: gocompare-cli <left-file> <right-file>")
@@ -367,30 +341,39 @@ func extendFile(args []string, out, stderr io.Writer) int {
 	return result.Code
 }
 
+func execErr(stderr io.Writer, code int, err error) int {
+	if err != nil {
+		fmt.Fprintln(stderr, err)
+		return 2
+	}
+	return code
+}
+
+func readTwoLimited(a, b string) ([]byte, []byte, error) {
+	left, err := readLimitedFile(a)
+	if err != nil {
+		return nil, nil, err
+	}
+	right, err := readLimitedFile(b)
+	return left, right, err
+}
+
 func peFiles(args []string, out, stderr io.Writer) int {
 	if len(args) != 2 {
 		fmt.Fprintln(stderr, "Usage: gocompare-cli pe <left-file> <right-file>")
 		return 2
 	}
-	left, err := readLimitedFile(args[0])
+	left, right, err := readTwoLimited(args[0], args[1])
 	if err != nil {
-		fmt.Fprintln(stderr, err)
-		return 2
-	}
-	right, err := readLimitedFile(args[1])
-	if err != nil {
-		fmt.Fprintln(stderr, err)
-		return 2
+		return execErr(stderr, 2, err)
 	}
 	lv, err := pever.FileVersion(left)
 	if err != nil {
-		fmt.Fprintln(stderr, err)
-		return 2
+		return execErr(stderr, 2, err)
 	}
 	rv, err := pever.FileVersion(right)
 	if err != nil {
-		fmt.Fprintln(stderr, err)
-		return 2
+		return execErr(stderr, 2, err)
 	}
 	fmt.Fprintf(out, "left %s\nright %s\n", lv, rv)
 	if lv != rv {
@@ -404,35 +387,25 @@ func regFiles(args []string, out, stderr io.Writer) int {
 		fmt.Fprintln(stderr, "Usage: gocompare-cli reg <left.reg> <right.reg>")
 		return 2
 	}
-	left, err := readLimitedFile(args[0])
+	left, right, err := readTwoLimited(args[0], args[1])
 	if err != nil {
-		fmt.Fprintln(stderr, err)
-		return 2
-	}
-	right, err := readLimitedFile(args[1])
-	if err != nil {
-		fmt.Fprintln(stderr, err)
-		return 2
+		return execErr(stderr, 2, err)
 	}
 	leftText, err := regfile.Decode(left)
 	if err != nil {
-		fmt.Fprintln(stderr, err)
-		return 2
+		return execErr(stderr, 2, err)
 	}
 	rightText, err := regfile.Decode(right)
 	if err != nil {
-		fmt.Fprintln(stderr, err)
-		return 2
+		return execErr(stderr, 2, err)
 	}
 	lv, err := regfile.Parse(leftText)
 	if err != nil {
-		fmt.Fprintln(stderr, err)
-		return 2
+		return execErr(stderr, 2, err)
 	}
 	rv, err := regfile.Parse(rightText)
 	if err != nil {
-		fmt.Fprintln(stderr, err)
-		return 2
+		return execErr(stderr, 2, err)
 	}
 	diffs := regfile.Diff(lv, rv)
 	if len(diffs) == 0 {
@@ -452,8 +425,7 @@ func mediaFile(args []string, out, stderr io.Writer) int {
 	}
 	tags, err := media.Open(context.Background(), args[0])
 	if err != nil {
-		fmt.Fprintln(stderr, err)
-		return 2
+		return execErr(stderr, 2, err)
 	}
 	fmt.Fprintf(out, "title %s\nartist %s\nalbum %s\n", tags.Title, tags.Artist, tags.Album)
 	return 0
@@ -466,13 +438,11 @@ func pictureFiles(args []string, out, stderr io.Writer) int {
 	}
 	left, err := picture.Open(args[0])
 	if err != nil {
-		fmt.Fprintln(stderr, err)
-		return 2
+		return execErr(stderr, 2, err)
 	}
 	right, err := picture.Open(args[1])
 	if err != nil {
-		fmt.Fprintln(stderr, err)
-		return 2
+		return execErr(stderr, 2, err)
 	}
 	diff := picture.FirstDifference(left, right)
 	if !diff.SameSize {
@@ -492,15 +462,9 @@ func hexFiles(args []string, out, stderr io.Writer) int {
 		fmt.Fprintln(stderr, "Usage: gocompare-cli hex <left-file> <right-file>")
 		return 2
 	}
-	left, err := readLimitedFile(args[0])
+	left, right, err := readTwoLimited(args[0], args[1])
 	if err != nil {
-		fmt.Fprintln(stderr, err)
-		return 2
-	}
-	right, err := readLimitedFile(args[1])
-	if err != nil {
-		fmt.Fprintln(stderr, err)
-		return 2
+		return execErr(stderr, 2, err)
 	}
 	chunks := hex.Diff(left, right, 16)
 	fmt.Fprint(out, hex.FormatDiff(chunks))
@@ -517,15 +481,10 @@ func scriptFile(args []string, out, stderr io.Writer) int {
 	}
 	data, err := readLimitedFile(args[0])
 	if err != nil {
-		fmt.Fprintln(stderr, err)
-		return 2
+		return execErr(stderr, 2, err)
 	}
 	code, err := script.Execute(context.Background(), string(data), out)
-	if err != nil {
-		fmt.Fprintln(stderr, err)
-		return 2
-	}
-	return code
+	return execErr(stderr, code, err)
 }
 
 func reportFile(args []string, out, stderr io.Writer) int {

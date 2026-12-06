@@ -108,12 +108,12 @@ func LoadSSHConfig(file string) ([]SSHHost, error) {
 		if line == "" || strings.HasPrefix(line, "#") {
 			continue
 		}
-		key, value, ok := strings.Cut(line, " ")
-		if k, v, eq := strings.Cut(line, "="); eq && (!ok || len(k) < len(key)) {
-			key, value = k, v
+		sep := strings.IndexAny(line, " \t=")
+		if sep < 0 {
+			continue
 		}
-		key = strings.ToLower(strings.TrimSpace(key))
-		value = strings.Trim(strings.TrimSpace(value), `"`)
+		key := strings.ToLower(strings.TrimSpace(line[:sep]))
+		value := strings.Trim(strings.TrimSpace(line[sep+1:]), `"`)
 		switch key {
 		case "host":
 			current, inDefaults, skip = nil, false, false

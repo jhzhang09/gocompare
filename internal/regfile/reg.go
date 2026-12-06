@@ -76,11 +76,11 @@ func Parse(text string) ([]Value, error) {
 	}
 	for s.Scan() {
 		line := strings.TrimSpace(s.Text())
-		for strings.HasSuffix(line, "\\") && s.Scan() {
-			line = strings.TrimSuffix(line, "\\") + strings.TrimSpace(s.Text())
-		}
 		if line == "" || strings.HasPrefix(line, ";") {
 			continue
+		}
+		for strings.HasSuffix(line, "\\") && s.Scan() {
+			line = strings.TrimSuffix(line, "\\") + strings.TrimSpace(s.Text())
 		}
 		if !header {
 			if !IsHeader(line) {

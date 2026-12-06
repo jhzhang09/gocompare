@@ -2,6 +2,7 @@ package native
 
 import (
 	"context"
+	"slices"
 
 	"github.com/egoist/mygo/ui/editor"
 	"gocompare/internal/i18n"
@@ -155,25 +156,13 @@ func extractAppliedRanges(side editor.DiffSide, baseHunks, unresolved []editor.D
 	if len(baseHunks) == 0 {
 		return nil
 	}
-	isUnresolvedLine := func(line int) bool {
+	isUnresolved := func(line int, matchZeroLen bool) bool {
 		for _, u := range unresolved {
 			start, end := u.OldStart, u.OldEnd
 			if side == editor.DiffNew {
 				start, end = u.NewStart, u.NewEnd
 			}
-			if end > start && line >= start && line < end {
-				return true
-			}
-		}
-		return false
-	}
-	isUnresolvedPoint := func(line int) bool {
-		for _, u := range unresolved {
-			start, end := u.OldStart, u.OldEnd
-			if side == editor.DiffNew {
-				start, end = u.NewStart, u.NewEnd
-			}
-			if (start == end && start == line) || (end > start && line >= start && line < end) {
+			if (matchZeroLen && start == end && start == line) || (end > start && line >= start && line < end) {
 				return true
 			}
 		}
@@ -184,7 +173,7 @@ func extractAppliedRanges(side editor.DiffSide, baseHunks, unresolved []editor.D
 		if bh.NewEnd > bh.NewStart {
 			runStart := -1
 			for line := bh.NewStart; line < bh.NewEnd; line++ {
-				if !isUnresolvedLine(line) {
+				if !isUnresolved(line, false) {
 					if runStart < 0 {
 						runStart = line
 					}
@@ -196,7 +185,7 @@ func extractAppliedRanges(side editor.DiffSide, baseHunks, unresolved []editor.D
 			if runStart >= 0 {
 				out = append(out, editor.DiffLineRange{Side: side, Start: runStart, End: bh.NewEnd - 1})
 			}
-		} else if lineCount > 0 && !isUnresolvedPoint(bh.NewStart) {
+		} else if lineCount > 0 && !isUnresolved(bh.NewStart, true) {
 			line := min(bh.NewStart, lineCount-1)
 			out = append(out, editor.DiffLineRange{Side: side, Start: line, End: line})
 		}
@@ -204,17 +193,7 @@ func extractAppliedRanges(side editor.DiffSide, baseHunks, unresolved []editor.D
 	return out
 }
 
-func sameAnchors(a, b []textcompare.Anchor) bool {
-	if len(a) != len(b) {
-		return false
-	}
-	for i := range a {
-		if a[i] != b[i] {
-			return false
-		}
-	}
-	return true
-}
+func sameAnchors(a, b []textcompare.Anchor) bool { return slices.Equal(a, b) }
 
 // markAnchorSide 记录当前活动侧的光标行。侧必须与光标所在侧一致。
 func (a *workspaceState) markAnchorSide(side editor.DiffSide) {

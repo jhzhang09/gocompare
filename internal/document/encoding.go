@@ -69,6 +69,9 @@ func decodeBytes(data []byte, encoding string) (string, bool, bool, error) {
 				units[i] = binary.BigEndian.Uint16(data[i*2:])
 			}
 		}
+		if !validUTF16(units) {
+			return "", false, false, errors.New("invalid utf-16 surrogate pair")
+		}
 		text, crlf, err := normalizeNewlines(string(utf16.Decode(units)))
 		if err != nil {
 			return "", false, false, err
@@ -164,4 +167,19 @@ func encodeUTF16(text, encoding string, bom bool) ([]byte, error) {
 		out = append(out, buf[:]...)
 	}
 	return out, nil
+}
+
+func validUTF16(units []uint16) bool {
+	for i := 0; i < len(units); i++ {
+		u := units[i]
+		if u >= 0xd800 && u <= 0xdbff {
+			if i+1 >= len(units) || units[i+1] < 0xdc00 || units[i+1] > 0xdfff {
+				return false
+			}
+			i++
+		} else if u >= 0xdc00 && u <= 0xdfff {
+			return false
+		}
+	}
+	return true
 }

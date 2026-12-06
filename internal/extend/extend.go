@@ -63,7 +63,8 @@ func Parse(data []byte) (Spec, error) {
 	if err := dec.Decode(&spec); err != nil {
 		return Spec{}, err
 	}
-	if dec.More() {
+	var extra any
+	if dec.Decode(&extra) != io.EOF {
 		return Spec{}, errors.New("extension spec has extra data")
 	}
 	if spec.Version != 1 {
@@ -232,6 +233,9 @@ type capture struct {
 }
 
 func (c *capture) Write(p []byte) (int, error) {
+	if len(p) == 0 && !c.exceeded {
+		return 0, nil
+	}
 	if c.exceeded || c.buf.Len() >= c.limit {
 		c.exceeded = true
 		return 0, errors.New("extension output exceeds 16 MiB")

@@ -90,34 +90,27 @@ func (a *workspaceState) mediaView(c *ui.Context) {
 
 	ui.Column(c).Grow(1).FillWidth().Padding(14, 16).Gap(12).Children(func() {
 		ui.Row(c).FillWidth().Gap(12).Children(func() {
-			// 左侧卡片
-			ui.Column(c).Grow(1).Basis(0).Padding(14, 16).Gap(8).Radius(8).Background(pal.cardBg).Border(1, pal.cardBorder).Children(func() {
-				ui.Row(c).Gap(6).Margin(0, 0, 4).AlignItems(ui.Center).Children(func() {
-					sideBadge(c, 0, pal)
-					ui.Text(c, i18n.T("media.leftTags")).Bold().FontSize(12)
-					if a.mediaLeft.Format != "" {
-						statusPill(c, a.mediaLeft.Format, pal.baseAccent, pal.baseBg)
-					}
+			sides := [2]media.Tags{a.mediaLeft, a.mediaRight}
+			tagsKeys := [2]string{"media.leftTags", "media.rightTags"}
+			titleKeys := [2]string{"media.leftTitle", "media.rightTitle"}
+			artistKeys := [2]string{"media.leftArtist", "media.rightArtist"}
+			albumKeys := [2]string{"media.leftAlbum", "media.rightAlbum"}
+			for side := 0; side < 2; side++ {
+				self, other := sides[side], sides[1-side]
+				ui.Column(c).Grow(1).Basis(0).Padding(14, 16).Gap(8).Radius(8).Background(pal.cardBg).Border(1, pal.cardBorder).Children(func() {
+					ui.Row(c).Gap(6).Margin(0, 0, 4).AlignItems(ui.Center).Children(func() {
+						sideBadge(c, side, pal)
+						ui.Text(c, i18n.T(tagsKeys[side])).Bold().FontSize(12)
+						if self.Format != "" {
+							statusPill(c, self.Format, pal.baseAccent, pal.baseBg)
+						}
+					})
+					a.mediaFieldRow(c, pal, i18n.TArgs(titleKeys[side], self.Title), self.Title != other.Title)
+					a.mediaFieldRow(c, pal, i18n.TArgs(artistKeys[side], self.Artist), self.Artist != other.Artist)
+					a.mediaFieldRow(c, pal, i18n.TArgs(albumKeys[side], self.Album), self.Album != other.Album)
+					a.mediaExtraRows(c, pal, self, other)
 				})
-				a.mediaFieldRow(c, pal, i18n.TArgs("media.leftTitle", a.mediaLeft.Title), a.mediaLeft.Title != a.mediaRight.Title)
-				a.mediaFieldRow(c, pal, i18n.TArgs("media.leftArtist", a.mediaLeft.Artist), a.mediaLeft.Artist != a.mediaRight.Artist)
-				a.mediaFieldRow(c, pal, i18n.TArgs("media.leftAlbum", a.mediaLeft.Album), a.mediaLeft.Album != a.mediaRight.Album)
-				a.mediaExtraRows(c, pal, a.mediaLeft, a.mediaRight)
-			})
-			// 右侧卡片
-			ui.Column(c).Grow(1).Basis(0).Padding(14, 16).Gap(8).Radius(8).Background(pal.cardBg).Border(1, pal.cardBorder).Children(func() {
-				ui.Row(c).Gap(6).Margin(0, 0, 4).AlignItems(ui.Center).Children(func() {
-					sideBadge(c, 1, pal)
-					ui.Text(c, i18n.T("media.rightTags")).Bold().FontSize(12)
-					if a.mediaRight.Format != "" {
-						statusPill(c, a.mediaRight.Format, pal.baseAccent, pal.baseBg)
-					}
-				})
-				a.mediaFieldRow(c, pal, i18n.TArgs("media.rightTitle", a.mediaRight.Title), a.mediaLeft.Title != a.mediaRight.Title)
-				a.mediaFieldRow(c, pal, i18n.TArgs("media.rightArtist", a.mediaRight.Artist), a.mediaLeft.Artist != a.mediaRight.Artist)
-				a.mediaFieldRow(c, pal, i18n.TArgs("media.rightAlbum", a.mediaRight.Album), a.mediaLeft.Album != a.mediaRight.Album)
-				a.mediaExtraRows(c, pal, a.mediaRight, a.mediaLeft)
-			})
+			}
 		})
 	})
 }
