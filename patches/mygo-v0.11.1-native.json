@@ -1,6 +1,6 @@
 {
   "module": "github.com/egoist/mygo",
-  "version": "v0.10.0",
+  "version": "v0.11.1",
   "files": {
     "vendor/github.com/egoist/mygo/internal/diff/diff.go": {
       "original": "02c9897b3d9e7d389d5befcc6b22efcace8e4748e6ddcbaa1bed827a86a6c265",
@@ -23,24 +23,24 @@
       "patched": "bfc32fef02249656785b6bc74788729c0fda1e64f26d71560e6d2e95d8a7c361"
     },
     "vendor/github.com/egoist/mygo/ui/editor/diffview.go": {
-      "original": "c0c1944ba50ea7555bc7a95b71a85a0f0e66f7e0fcae3b7b076b9f13a97f9ddc",
-      "patched": "7ef4203d96f41a54ca01d71ff49e6c38975496de05c38aabea07f759f21621f7"
+      "original": "1eb5b9f2c10dd6220828e5b64e1117c2174895109a07948e1d194359f3a2b60f",
+      "patched": "b8e2c31844e4b55db6b8a1e8920e3f29440739fed1b9aa15d24977f32e387b86"
     },
     "vendor/github.com/egoist/mygo/ui/editor/diffmodel.go": {
-      "original": "bd75b78d25599eb4f59c17569851afa44812353d5477402d999dd6181cead5f4",
-      "patched": "df02787fcc0cd0c0d81f547da96f4a7a0a551d00cafcd675a6a7f02608b7d94f"
+      "original": "5c7dd4b9a6f3880b72d2b5256a8d3a8c83beee5ef567f48caea4d553172c19ae",
+      "patched": "c523a5af30bcf030eb294a575df2556e8211c2d9f8cdf4e1be87d0c4f45d001f"
     },
     "vendor/github.com/egoist/mygo/ui/editor/difflayout.go": {
-      "original": "db5c9b973d43eb12128686108239c776ced0ef0b55a5509331a949bcbaa9f410",
-      "patched": "b2d5b9043f911ffb57aaa4dabe4eef38e14e38ce4b2fc4b9ede699774cd164f4"
+      "original": "07f99f5341d3cddc200e740f1ccbf3bce1f4225e3bc047613e9018584e434f45",
+      "patched": "edffbcefeb25d811b2aa209d87302cd9b1c6e44a5695f34376cc57781abb473e"
     },
     "vendor/github.com/egoist/mygo/ui/editor/comparison.go": {
       "original": null,
-      "patched": "f3b9ad0693125eddc64244f75dea4c42b85d2585a499547029a11da9070a8bd2"
+      "patched": "f9229ba34d3f77e3984cd45e3f1a2b011c9eb7bb91becd101600efff2d5a5470"
     },
     "vendor/github.com/egoist/mygo/ui/editor/patch.go": {
-      "original": "4fb941d914f129a3082fa3f86b875f29f423d2da78b0624effcfb76266b98bf1",
-      "patched": "82128fea4a3f025614310d03e3ca7f526d93948d801d77209b0d83df6a151320"
+      "original": "11d6eb2ae6e1f57f16458007bcbf15b63f4f4c1d97bdcf2f8c4bfb14f9ff7bcd",
+      "patched": "bdb0b54eb2d16dec0dcfd7574a9bfccf99c2f91e18d6c82332200e1da7e477c1"
     },
     "vendor/github.com/egoist/mygo/ui/editor/comparison_rules.go": {
       "original": null,

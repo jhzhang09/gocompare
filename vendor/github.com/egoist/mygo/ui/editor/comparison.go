@@ -41,6 +41,7 @@ func (r ComparisonRequest) Compute(ctx context.Context, inline ...DiffInline) (C
 	if err != nil {
 		return Comparison{}, err
 	}
+	hunks = pairLastLines(a, b, hunks)
 	mode := DiffInlineWordAlt
 	if len(inline) > 1 {
 		return Comparison{}, errors.New("at most one inline mode is allowed")

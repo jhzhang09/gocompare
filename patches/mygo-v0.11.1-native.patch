@@ -443,10 +443,10 @@ index be7030b..64c3386 100644
  			if i2 < off2 {
 diff --git a/vendor/github.com/egoist/mygo/ui/editor/comparison.go b/vendor/github.com/egoist/mygo/ui/editor/comparison.go
 new file mode 100644
-index 0000000..8a088a0
+index 0000000..6d4fe1d
 --- /dev/null
 +++ b/vendor/github.com/egoist/mygo/ui/editor/comparison.go
-@@ -0,0 +1,214 @@
+@@ -0,0 +1,215 @@
 +package editor
 +
 +import (
@@ -490,6 +490,7 @@ index 0000000..8a088a0
 +	if err != nil {
 +		return Comparison{}, err
 +	}
++	hunks = pairLastLines(a, b, hunks)
 +	mode := DiffInlineWordAlt
 +	if len(inline) > 1 {
 +		return Comparison{}, errors.New("at most one inline mode is allowed")
@@ -735,7 +736,7 @@ index 0000000..636a3b7
 +	return Comparison{request: r, hunks: hunks, inline: mode, words: model.words}, nil
 +}
 diff --git a/vendor/github.com/egoist/mygo/ui/editor/difflayout.go b/vendor/github.com/egoist/mygo/ui/editor/difflayout.go
-index 65a7c1d..52c9371 100644
+index 65db2b3..91cd2b2 100644
 --- a/vendor/github.com/egoist/mygo/ui/editor/difflayout.go
 +++ b/vendor/github.com/egoist/mygo/ui/editor/difflayout.go
 @@ -52,7 +52,7 @@ func (d *DiffState) prepare() {
@@ -747,7 +748,7 @@ index 65a7c1d..52c9371 100644
  	if d.prepared == key {
  		return
  	}
-@@ -349,6 +349,10 @@ func (v *view) wrapLineNow(i int) {
+@@ -358,6 +358,10 @@ func (v *view) wrapLineNow(i int) {
  	w.set(i, len(v.wrapBreaks(l.disp, l.faces, false))+1)
  }
  
@@ -758,16 +759,16 @@ index 65a7c1d..52c9371 100644
  // shownLines returns how many lines of a side's text the diff shows. A
  // diff that cannot be edited ends at the text's final newline, as git
  // diff does, leaving out the empty line the editor starts after it,
-@@ -356,7 +360,7 @@ func (v *view) wrapLineNow(i int) {
- // editable one shows it, as there is where typing adds a line.
- func (d *DiffState) shownLines(text rope.Text) int {
+@@ -368,7 +372,7 @@ func (v *view) wrapLineNow(i int) {
+ func (d *DiffState) shownLines(text rope.Text, old bool) int {
  	n := text.LineCount()
--	if d.Editable || n < 2 || text.LineStart(n-1) != text.Len() {
-+	if d.showFinalEmptyLine() || n < 2 || text.LineStart(n-1) != text.Len() {
+ 	switch {
+-	case d.Editable:
++	case d.showFinalEmptyLine():
  		return n
- 	}
- 	return n - 1
-@@ -377,7 +381,7 @@ func (d *DiffState) markEnds() {
+ 	case d.noLines(text, old):
+ 		return 0
+@@ -425,7 +429,7 @@ func (d *DiffState) markEnds() {
  // either way. An empty text has no line to mark.
  func (d *DiffState) noNewlineAtEnd(text rope.Text, old bool) bool {
  	switch {
@@ -777,7 +778,7 @@ index 65a7c1d..52c9371 100644
  	case d.partial != nil && old:
  		return d.partial.oldNoEOL
 diff --git a/vendor/github.com/egoist/mygo/ui/editor/diffmodel.go b/vendor/github.com/egoist/mygo/ui/editor/diffmodel.go
-index ea943b4..c5519f4 100644
+index ecab036..9ddb352 100644
 --- a/vendor/github.com/egoist/mygo/ui/editor/diffmodel.go
 +++ b/vendor/github.com/egoist/mygo/ui/editor/diffmodel.go
 @@ -1,6 +1,7 @@
@@ -815,7 +816,7 @@ index ea943b4..c5519f4 100644
  	took := false
  	if j := d.job; j != nil && d.old != d.new {
  		if j.oldVer != oldVer {
-@@ -474,10 +488,19 @@ type hunkWords struct {
+@@ -501,10 +515,19 @@ type hunkWords struct {
  
  // wordsOf returns the inline diff of hunk i.
  func (d *diffModel) wordsOf(i int, mode DiffInline) *hunkWords {
@@ -836,7 +837,7 @@ index ea943b4..c5519f4 100644
  	}
  	if d.words == nil {
  		d.words = map[wordKey]*hunkWords{}
-@@ -485,12 +508,21 @@ func (d *diffModel) wordsOf(i int, mode DiffInline) *hunkWords {
+@@ -512,12 +535,21 @@ func (d *diffModel) wordsOf(i int, mode DiffInline) *hunkWords {
  	w := &hunkWords{oldWords: map[int][]diffRange{}, newWords: map[int][]diffRange{}}
  	d.words[key] = w
  	if h.A0 == h.A1 || h.B0 == h.B1 || mode == DiffInlineNone {
@@ -860,7 +861,7 @@ index ea943b4..c5519f4 100644
  		j := i - w.offset
  		if len(a) < len(b) {
  			j = i + w.offset
-@@ -509,7 +541,7 @@ func (d *diffModel) wordsOf(i int, mode DiffInline) *hunkWords {
+@@ -536,7 +568,7 @@ func (d *diffModel) wordsOf(i int, mode DiffInline) *hunkWords {
  			w.newWords[h.B0+j] = rb
  		}
  	}
@@ -869,7 +870,7 @@ index ea943b4..c5519f4 100644
  }
  
  // alignBySimilarity returns how far to push the lines of the shorter side
-@@ -518,27 +550,43 @@ func (d *diffModel) wordsOf(i int, mode DiffInline) *hunkWords {
+@@ -545,27 +577,43 @@ func (d *diffModel) wordsOf(i int, mode DiffInline) *hunkWords {
  // and suffix of the lines without their whitespace, over their longer
  // length, taking an offset only when it pairs better by half a line.
  func alignBySimilarity(a, b []string) int {
@@ -922,7 +923,7 @@ index ea943b4..c5519f4 100644
  }
  
  func similarity(a, b string) float64 {
-@@ -629,6 +677,10 @@ func (d *diffModel) hunkEdit(h diff.Hunk, old, nw rope.Text) Edit {
+@@ -656,6 +704,10 @@ func (d *diffModel) hunkEdit(h diff.Hunk, old, nw rope.Text) Edit {
  	if h.A1 > h.A0 {
  		text = old.Slice(old.LineStart(h.A0), old.LineEnd(h.A1-1))
  	}
@@ -934,10 +935,10 @@ index ea943b4..c5519f4 100644
  	switch {
  	case h.B1 > h.B0 && h.A1 > h.A0:
 diff --git a/vendor/github.com/egoist/mygo/ui/editor/diffview.go b/vendor/github.com/egoist/mygo/ui/editor/diffview.go
-index f386bbf..3431ca3 100644
+index 36d2545..f8f69e9 100644
 --- a/vendor/github.com/egoist/mygo/ui/editor/diffview.go
 +++ b/vendor/github.com/egoist/mygo/ui/editor/diffview.go
-@@ -36,6 +36,10 @@ type DiffState struct {
+@@ -37,6 +37,10 @@ type DiffState struct {
  	// compares lines with their line feeds, and marks a last line without
  	// one "No newline at end of file".
  	Editable bool
@@ -948,7 +949,7 @@ index f386bbf..3431ca3 100644
  	// Inline highlights what changed within changed lines.
  	Inline DiffInline
  	// Indicators mark changed lines: with bars, + and -, or nothing.
-@@ -104,6 +108,15 @@ type DiffState struct {
+@@ -111,6 +115,15 @@ type DiffState struct {
  	// editors, as State's.
  	RenderFindBar  func(c *ui.Context, bar ui.Element, f *FindBar)
  	RenderGoToLine func(c *ui.Context, bar ui.Element, g *GoToLineBar)
@@ -964,7 +965,7 @@ index f386bbf..3431ca3 100644
  
  	model   diffModel
  	eds     [2]editor // the old side's and the new side's
-@@ -241,7 +254,12 @@ func (d *DiffState) ensure() {
+@@ -251,7 +264,12 @@ func (d *DiffState) ensure() {
  		d.partial = nil
  		d.prepared = diffPrepared{}
  	}
@@ -978,7 +979,7 @@ index f386bbf..3431ca3 100644
  	d.model.update()
  	// The lines revealed move with edits of the old text, as Keep makes,
  	// and go with it.
-@@ -337,14 +355,20 @@ func (d *DiffState) GoToHunk(i int) {
+@@ -360,14 +378,20 @@ func (d *DiffState) GoToHunk(i int) {
  	}
  	h := d.model.hunks[i]
  	side := d.ActiveSide()
@@ -1006,7 +1007,7 @@ index f386bbf..3431ca3 100644
  }
  
  // Focus gives the keyboard to the editor of the active side when the
-@@ -572,12 +596,17 @@ func (d *DiffState) editorOf(side DiffSide) *editor {
+@@ -590,12 +614,17 @@ func (d *DiffState) editorOf(side DiffSide) *editor {
  func (d *DiffState) sideOptions(old bool) options {
  	// Both gutters as wide, so that both sides wrap alike.
  	digits := max(3, len(strconv.Itoa(max(d.Old.LineCount(), d.New.LineCount()))))
@@ -1025,7 +1026,7 @@ index f386bbf..3431ca3 100644
  		renderFindBar: d.RenderFindBar, renderGoToLine: d.RenderGoToLine,
  	}
  	o.scrollMargin = defaultScrollMargin
-@@ -591,6 +620,13 @@ func (d *DiffState) sideOptions(old bool) options {
+@@ -609,6 +638,13 @@ func (d *DiffState) sideOptions(old bool) options {
  	return o
  }
  
@@ -1039,7 +1040,7 @@ index f386bbf..3431ca3 100644
  // DiffView builds the diff viewer.
  func DiffView(c *ui.Context, d *DiffState) ui.Element {
  	if d.New == nil {
-@@ -654,6 +690,7 @@ func DiffView(c *ui.Context, d *DiffState) ui.Element {
+@@ -674,6 +710,7 @@ func DiffView(c *ui.Context, d *DiffState) ui.Element {
  	}
  	// Side by side: two editors sharing their scroll.
  	d.scroll.eds = []*editor{&d.eds[0], &d.eds[1]}
@@ -1047,7 +1048,7 @@ index f386bbf..3431ca3 100644
  	// The old text on the left, as code reads left to right.
  	row := ui.Row(c).Direction(ui.LeftToRight).Clip()
  	row.Draw(func(p *ui.Painter, r ui.Rect) {
-@@ -695,7 +732,8 @@ func DiffView(c *ui.Context, d *DiffState) ui.Element {
+@@ -715,7 +752,8 @@ func DiffView(c *ui.Context, d *DiffState) ui.Element {
  	})
  	row.Children(func() {
  		var sides [2]ui.Element
@@ -1057,7 +1058,7 @@ index f386bbf..3431ca3 100644
  		for i, b := range []*Buffer{d.Old, d.New} {
  			o := opts(i == 0)
  			o.decor = &d.sides[i]
-@@ -709,13 +747,41 @@ func DiffView(c *ui.Context, d *DiffState) ui.Element {
+@@ -729,13 +767,41 @@ func DiffView(c *ui.Context, d *DiffState) ui.Element {
  			}
  			sides[i] = d.eds[i].build(c, b, o).Basis(0).FillHeight()
  			if i == 0 {
@@ -1101,7 +1102,7 @@ index f386bbf..3431ca3 100644
  			row.SetChanged()
  		}
  		for i := range sides {
-@@ -764,17 +830,19 @@ type diffSplit struct {
+@@ -784,17 +850,19 @@ type diffSplit struct {
  	// width is the view's as the last frame drew it, which the build
  	// shares out and the divider moves within.
  	width float32
@@ -1123,7 +1124,7 @@ index f386bbf..3431ca3 100644
  	var sum float32
  	sum += s.grow[0]
  	sum += s.grow[1]
-@@ -1025,6 +1093,7 @@ func isDark(c ui.Color) bool {
+@@ -1072,6 +1140,7 @@ func isDark(c ui.Color) bool {
  // as its separators, which the view builds from the last frame's layout:
  // the blocks, the wraps of the lines, the height and the scroll.
  type diffGeom struct {
@@ -1131,7 +1132,7 @@ index f386bbf..3431ca3 100644
  	blocks         int
  	wrapsA, wrapsB uint64
  	total, scroll  float64
-@@ -1036,7 +1105,7 @@ func (d *DiffState) geom() diffGeom {
+@@ -1083,7 +1152,7 @@ func (d *DiffState) geom() diffGeom {
  		a = &d.oldView
  	}
  	b := &d.eds[1]
@@ -1141,10 +1142,10 @@ index f386bbf..3431ca3 100644
  
  // rebuildIfMoved asks for the view to be built again when laying it out
 diff --git a/vendor/github.com/egoist/mygo/ui/editor/patch.go b/vendor/github.com/egoist/mygo/ui/editor/patch.go
-index 99aca5d..63683bb 100644
+index a521863..407bea3 100644
 --- a/vendor/github.com/egoist/mygo/ui/editor/patch.go
 +++ b/vendor/github.com/egoist/mygo/ui/editor/patch.go
-@@ -401,10 +401,14 @@ func (d *DiffState) showPatch(p FilePatch, old, new *Buffer, hunks []diff.Hunk)
+@@ -408,10 +408,14 @@ func (d *DiffState) showPatch(p FilePatch, old, new *Buffer, hunks []diff.Hunk)
  		d.Old.SetLanguage(l)
  		d.New.SetLanguage(l)
  	}
