@@ -4,6 +4,27 @@ All notable changes to this project are documented here. The format follows [Kee
 
 ## [Unreleased]
 
+## [1.2.0] - 2026-12-06
+
+### Performance
+
+- **Text Diffing, 3-Way Merge & Image Comparison**: Added line interning, compact triangular trace + linear-space bidirectional Myers, $O(N \log N)$ LIS patience diffing, and zero-alloc generation-stamped histogram matching in `internal/textcompare`; routed `internal/merge` through `textcompare.Myers` (~106x–167x faster on 2k–4k lines); and optimized `internal/picture` with direct `*image.RGBA` row-slice loops, scanline copies, `bytes.Equal` fast paths, and short-circuiting `Within`.
+- **Directory, Table & Document Hot Paths**: Added cached visible directory row flattening in `internal/native` (`visibleDirectoryRows()`), bounded worker pool + size/`SameFile` short-circuits in `internal/compare`, pre-sized maps & stack `ColLetter` in `internal/table`, and linear-time RTF suffix scanning in `internal/doctext`.
+
+### Fixed
+
+- **14 Invariant & Edge-Case Bugs**: Fixed state restoration (`operations`), Turkish `İ` UTF-8 offset drift & tag injection (`htmlview`), snapshot length validation & trailing byte checks (`snapshot`), empty ZIP detection (`archive`), cross-aspect-ratio image corner handling (`picture`), unreadable subdirectory surfacing under filters (`compare`), directory merge target collision pre-validation (`dirmerge`), composite key escaping, `+Inf`/`NaN` tolerance, XLSX `<rPh>`/`inV` guards & duplicate sheet matching (`table`), unpaired UTF-16 surrogates (`document`), trailing-backslash `.reg` comments (`regfile`), strict SemVer parsing (`updater`), SSH config tab delimiters (`remote`), 16 MiB capture boundary & trailing JSON validation (`extend`), and unified PE resource lookup (`pever`). Documented in `docs/invariants.md`.
+
+### Added
+
+- **Property-Based Regression Suites & Benchmarks**: Added property-based test suites (`*_prop_test.go`) across 19 packages and micro-benchmarks (`bench_test.go`) across 7 packages.
+
+### Changed
+
+- **MyGo `v0.11.1` & Onevra `v0.2026.19` Upgrade**: Upgraded `github.com/egoist/mygo` from `v0.10.0` to `v0.11.1`, ported the controlled native patch (`patches/mygo-v0.11.1-native.{patch,json}`) with upstream `pairLastLines` and `shownLines` compatibility, and upgraded `github.com/oneo-me/onevra/source` to `v0.2026.19`.
+- **Dependency Updates**: Bumped `github.com/cloudflare/circl` to `v1.6.3` (#7) and `github.com/klauspost/compress` to `v1.18.7` (#8) while keeping the vendored MyGo patch intact.
+- **Codebase Consolidation**: Merged duplicate UI, i18n (`internal/i18n/native.go` folded into `i18n.go`), CLI, and comparison helpers.
+
 ## [1.1.0] - 2026-11-18
 
 ### Added
@@ -126,7 +147,8 @@ First public release.
 - Merges treat a missing final newline as a change; merge output can be saved repeatedly.
 - `.reg` exports in UTF-16 with continued hex lines and ID3v2.4 tags are parsed correctly.
 
-[Unreleased]: https://github.com/jhzhang09/gocompare/compare/v1.1.0...HEAD
+[Unreleased]: https://github.com/jhzhang09/gocompare/compare/v1.2.0...HEAD
+[1.2.0]: https://github.com/jhzhang09/gocompare/compare/v1.1.0...v1.2.0
 [1.1.0]: https://github.com/jhzhang09/gocompare/compare/v1.0.0...v1.1.0
 [1.0.0]: https://github.com/jhzhang09/gocompare/compare/v0.3.4...v1.0.0
 [0.3.4]: https://github.com/jhzhang09/gocompare/compare/v0.3.3...v0.3.4
