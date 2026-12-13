@@ -146,7 +146,7 @@ func (a *workspaceState) tableViewContent() {
 		return
 	}
 
-	ui.Column().Style(s.Grow(1), s.Width(s.Fill), s.Padding(14, 16), s.Gap(12), s.Overflow(s.Scroll)).Children(func() {
+	ui.Column().Style(s.Grow(1), s.Width(s.Fill), s.Padding(14, 16+scrollbarTrackWidth, 14, 16), s.Gap(12), s.Overflow(s.Scroll)).Children(func() {
 		// 状态概览卡片
 		ui.Row().Style(s.Width(s.Fill), s.Padding(10, 14), s.Gap(12), s.Align(s.Center), styleCard).Children(func() {
 			ui.Text(i18n.TArgs("table.sheetCount", len(a.tableSheets[0]), len(a.tableSheets[1]))).Style(s.FontSize(12))

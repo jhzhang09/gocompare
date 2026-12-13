@@ -413,7 +413,7 @@ func (a *workspaceState) alignmentView() {
 	rows := a.mergeRows
 	showBase := a.mergeResult != nil && a.mergeResult.HasBase()
 	ui.Row().Style(
-		s.Height(26), s.Padding(0, 14), s.Gap(8), s.Align(s.Center),
+		s.Height(26), s.Padding(0, 14+scrollbarTrackWidth, 0, 14), s.Gap(8), s.Align(s.Center),
 		s.Background(palTokens.cardBg), s.BorderWidth(0, 0, 1, 0), s.BorderColor(palTokens.cardBorder),
 	).Children(func() {
 		if showBase {
@@ -449,7 +449,7 @@ func (a *workspaceState) alignmentView() {
 	list := ui.List(indexed, func(it indexedRow) int { return it.idx }, func(it indexedRow, _ ui.ListRow) {
 		item := it.row
 		line := ui.Row().Style(
-			s.Padding(2, 14), s.Gap(8),
+			s.Padding(2, 14+scrollbarTrackWidth, 2, 14), s.Gap(8),
 			s.BorderWidth(0, 0, 1, 0), s.BorderColor(palTokens.cardBorder.Alpha(0.3)),
 		)
 		if item.Conflict {

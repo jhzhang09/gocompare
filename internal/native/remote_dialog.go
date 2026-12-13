@@ -776,7 +776,7 @@ func (a *workspaceState) remoteBrowseView(d *remoteDialog) {
 				ui.List(entries, func(e remote.Entry) string { return e.Name }, func(e remote.Entry, row ui.ListRow) {
 					full := child(d.ep.Scheme, d.dir, e.Name)
 					ui.Row().Style(
-						s.Height(30), s.Padding(0, 10), s.Gap(8), s.Align(s.Center),
+						s.Height(30), s.Padding(0, 12+scrollbarTrackWidth, 0, 10), s.Gap(8), s.Align(s.Center),
 						s.Background(func() s.Color {
 							if !e.Dir && full == d.selected {
 								return palTokens.baseBg

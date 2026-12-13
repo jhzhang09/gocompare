@@ -490,7 +490,7 @@ func (a *workspaceState) pictureCanvas() {
 	}
 	w, h := bw*scale, bh*scale
 	ui.Box().Style(s.Grow(1), s.Width(s.Fill), s.Overflow(s.ScrollBoth)).Children(func() {
-		ui.Column().Style(s.Padding(12, 16), s.Gap(6), s.AlignSelf(s.Start)).Children(func() {
+		ui.Column().Style(s.Padding(12, 16+scrollbarTrackWidth, 12+scrollbarTrackWidth, 16), s.Gap(6), s.AlignSelf(s.Start)).Children(func() {
 			if sideBySide {
 				lw := float32(a.pictureLeft.Bounds().Dx()) * scale
 				rw := float32(a.pictureRight.Bounds().Dx()) * scale

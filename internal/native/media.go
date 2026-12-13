@@ -74,7 +74,7 @@ func (a *workspaceState) mediaView() {
 			if a.mediaReady {
 				diffs := mediaDiffCount(a.mediaLeft, a.mediaRight)
 				if diffs == 0 {
-					statusPill(i18n.T("dir.equal"), palTokens.sameFg, palTokens.sameBg)
+					statusPill(i18n.T("dir.same"), palTokens.sameFg, palTokens.sameBg)
 				} else {
 					statusPill(i18n.TArgs("table.diffCount", diffs), palTokens.diffFg, palTokens.diffBg)
 				}

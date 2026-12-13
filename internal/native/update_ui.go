@@ -560,7 +560,7 @@ func (a *workspaceState) updateModal() {
 						notes = i18n.T("update.noNotes")
 					}
 					ui.ScrollView().Style(
-						s.Width(s.Fill), s.Height(190), s.Padding(10, 12), styleSubtleCard,
+						s.Width(s.Fill), s.Height(190), s.Padding(10, 12+scrollbarTrackWidth, 10, 12), styleSubtleCard,
 					).Children(func() {
 						markdown.View(notes, &markdown.Options{
 							PreserveLineBreaks: true,

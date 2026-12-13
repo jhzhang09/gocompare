@@ -278,7 +278,7 @@ func (a *workspaceState) directoryView() {
 
 		// 表头
 		ui.Row().Style(
-			s.Width(s.Fill), s.Height(30), s.Padding(0, 14), s.Gap(10), s.Align(s.Center),
+			s.Width(s.Fill), s.Height(30), s.Padding(0, 14+scrollbarTrackWidth, 0, 14), s.Gap(10), s.Align(s.Center),
 			s.Background(palTokens.subtleSurface), s.BorderWidth(0, 0, 1, 0), s.BorderColor(palTokens.cardBorder),
 		).Children(func() {
 			ui.Row().Style(s.Grow(1), s.Basis(0), s.Gap(6), s.Align(s.Center)).Children(func() {
@@ -350,7 +350,7 @@ func (a *workspaceState) directoryView() {
 					fg, bg = palTokens.dangerFg, palTokens.dangerBg
 				}
 				ui.Row().Style(
-					s.Height(34), s.Padding(0, 14), s.Gap(10), s.Align(s.Center),
+					s.Height(34), s.Padding(0, 14+scrollbarTrackWidth, 0, 14), s.Gap(10), s.Align(s.Center),
 					s.Background(func() s.Color {
 						if row.Index()%2 == 1 {
 							return palTokens.subtleSurface.Alpha(0.35)
@@ -529,7 +529,7 @@ func (a *workspaceState) syncPreviewView() {
 			fg, bg = palTokens.successFg, palTokens.successBg
 		}
 		ui.Row().Style(
-			s.Height(34), s.Padding(0, 16), s.Gap(12), s.Align(s.Center),
+			s.Height(34), s.Padding(0, 16+scrollbarTrackWidth, 0, 16), s.Gap(12), s.Align(s.Center),
 			s.BorderWidth(0, 0, 1, 0), s.BorderColor(palTokens.cardBorder.Alpha(0.4)),
 		).Children(func() {
 			ui.Row().Style(s.Width(80), s.Align(s.Center)).Children(func() {
@@ -674,7 +674,7 @@ func (a *workspaceState) dirMergePreviewView() {
 			fg, bg = palTokens.successFg, palTokens.successBg
 		}
 		ui.Row().Style(
-			s.Height(34), s.Padding(0, 14), s.Gap(10), s.Align(s.Center),
+			s.Height(34), s.Padding(0, 14+scrollbarTrackWidth, 0, 14), s.Gap(10), s.Align(s.Center),
 			s.Background(func() s.Color {
 				if row.Index()%2 == 1 {
 					return palTokens.subtleSurface.Alpha(0.35)

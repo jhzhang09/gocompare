@@ -4,11 +4,14 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"image/png"
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"path/filepath"
 	"runtime"
 	"strconv"
+	"strings"
 	"testing"
 
 	"github.com/egoist/mygo/ui"
@@ -208,5 +211,123 @@ func TestMyGo1ReactiveHygieneLightAndDark(t *testing.T) {
 				t.Errorf("%s has owned writes: %v", name, ow)
 			}
 		})
+	}
+}
+
+func TestSettingsModalScrollbarClearanceAndI18n(t *testing.T) {
+	i18n.SetLanguage(i18n.ZhCN)
+	t.Cleanup(func() { i18n.SetLanguage(i18n.ZhCN) })
+	tmpHome := t.TempDir()
+	t.Setenv("HOME", tmpHome)
+	t.Setenv("USERPROFILE", tmpHome)
+
+	// 验证全局主题统一配置了更纤细的滚动条轨道与滑块样式。
+	for _, dark := range []bool{false, true} {
+		th := buildPresetTheme(paletteClassic, dark)
+		if th.ScrollbarStyle.TrackWidth != scrollbarTrackWidth || th.ScrollbarStyle.ThumbWidth != scrollbarThumbWidth {
+			t.Fatalf("dark=%v unexpected ScrollbarStyle: %+v", dark, th.ScrollbarStyle)
+		}
+		hc := buildPresetThemeWithPrefs(paletteClassic, dark, ui.Preferences{HighContrast: true})
+		if hc.ScrollbarStyle.Thumb.A <= th.ScrollbarStyle.Thumb.A {
+			t.Fatalf("dark=%v high-contrast scrollbar thumb alpha did not increase: %v -> %v", dark, th.ScrollbarStyle.Thumb.A, hc.ScrollbarStyle.Thumb.A)
+		}
+	}
+
+	a := &workspaceState{
+		kind:          kindScratch,
+		optionsOpen:   true,
+		inlineDiff:    true,
+		settingsOpen:  true,
+		settingsTheme: 1,
+		updateState: updateState{
+			autoCheckUpdates: true,
+			updateLatestVer:  "v9.9.9",
+			lastUpdateCheck:  "2026-12-13T12:27:00Z",
+		},
+	}
+	a.ensureScratch()
+
+	// 在较矮的窗口高度（640px）下强制触发设置弹窗内部滚动，验证滚动条不遮挡任何控件。
+	tt := ui.NewTester(a.view, 1180, 640)
+	tt.SetDark(true)
+	tt.Frame()
+
+	// 1. 绝不允许出现未翻译的原始 i18n 键或 fmt 占位错误。
+	for _, txt := range tt.Texts() {
+		for _, bad := range []string{
+			"settings.autoCheckUpdate",
+			"settings.includePrereleasesHint",
+			"settings.lastChecked",
+			"update.badgeAvailable",
+			"%!(EXTRA",
+		} {
+			if strings.Contains(txt, bad) {
+				t.Fatalf("found untranslated i18n text %q (matched %q)", txt, bad)
+			}
+		}
+	}
+	for _, want := range []string{
+		i18n.T("settings.autoCheckUpdates"),
+		i18n.T("settings.autoCheckUpdateHint"),
+		i18n.T("settings.includePrereleasesHint"),
+		i18n.T("settings.close"),
+	} {
+		if !tt.HasText(want) {
+			t.Fatalf("missing localized text %q in settings modal; got %v", want, tt.Texts())
+		}
+	}
+
+	// 2. 找到设置弹窗对话框范围与固定在底部的“关闭”按钮。
+	dialogRect, ok := tt.Find(i18n.T("settings.title"))
+	if !ok {
+		t.Fatal("settings dialog not found")
+	}
+	closeBefore, ok := tt.Find(i18n.T("settings.close"))
+	if !ok {
+		t.Fatal("settings close button not found before scrolling")
+	}
+
+	// 将鼠标悬停在滚动区并向下滚动到底部，使右侧滚动条处于可见状态。
+	scrollCenter := ui.Point{X: dialogRect.X + dialogRect.W/2, Y: dialogRect.Y + dialogRect.H/2}
+	tt.MoveTo(scrollCenter)
+	tt.Scroll(scrollCenter, 0, 260)
+	tt.Frame()
+
+	// 滚动后，顶部标题和底部“关闭”按钮必须保持原位、固定在滚动区外且可见。
+	closeAfter, ok := tt.Find(i18n.T("settings.close"))
+	if !ok {
+		t.Fatal("settings close button not found after scrolling")
+	}
+	if closeAfter.Y != closeBefore.Y {
+		t.Fatalf("close button moved while scrolling body: before=%+v after=%+v", closeBefore, closeAfter)
+	}
+
+	// 3. 验证滚动区内的右对齐按钮与右侧滚动条轨道保持安全间距（右边缘 <= 滚动条轨道左边缘）。
+	// settingsModal 面板水平内边距为 20 DIP，滚动条轨道位于滚动区最右侧 scrollbarTrackWidth 区域内。
+	scrollRightEdge := dialogRect.X + dialogRect.W - 20
+	trackLeft := scrollRightEdge - scrollbarTrackWidth
+	for _, label := range []string{i18n.T("settings.checkUpdate"), i18n.T("nav.about")} {
+		btnRect, found := tt.Find(label)
+		if !found {
+			t.Fatalf("control %q not found inside scrolled settings modal", label)
+		}
+		if btnRect.X+btnRect.W > trackLeft {
+			t.Fatalf("control %q right edge %.1f overlaps scrollbar track starting at %.1f (dialogRect=%+v, btnRect=%+v)",
+				label, btnRect.X+btnRect.W, trackLeft, dialogRect, btnRect)
+		}
+	}
+
+	if snapDir := os.Getenv("GOCOMPARE_SNAPSHOT_DIR"); snapDir != "" {
+		if err := os.MkdirAll(snapDir, 0o755); err != nil {
+			t.Fatalf("mkdir snapshot dir: %v", err)
+		}
+		f, err := os.Create(filepath.Join(snapDir, "settings-modal-dark.png"))
+		if err != nil {
+			t.Fatalf("create snapshot png: %v", err)
+		}
+		defer f.Close()
+		if err := png.Encode(f, tt.Image()); err != nil {
+			t.Fatalf("encode snapshot png: %v", err)
+		}
 	}
 }

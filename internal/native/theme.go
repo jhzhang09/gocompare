@@ -67,6 +67,24 @@ var lightPresets = map[string]presetSpec{
 	paletteClassic:  {"#f8fafc", "#ffffff", "#f1f5f9", "#e2e8f0", "#e2e8f0", "#0f172a", "#64748b", "#2563eb", "#ffffff", false, 0.12, 0.22},
 }
 
+const (
+	// scrollbarTrackWidth 与 scrollbarGutter 统一滚动条轨道宽度及右侧预留安全边距（DIP），
+	// 保证所有滚动容器与列表的右侧控件、徽章和文字都不会被悬浮滚动条遮挡。
+	scrollbarTrackWidth float32 = 10
+	scrollbarThumbWidth float32 = 5
+	scrollbarGutter     float32 = 16
+)
+
+func clampScrollHeight(h, minH, maxH float32) float32 {
+	if h < minH {
+		return minH
+	}
+	if h > maxH {
+		return maxH
+	}
+	return h
+}
+
 // buildPresetTheme 根据预设名和日间/夜间状态构造完整 ui.Theme。
 func buildPresetTheme(preset string, dark bool) *ui.Theme {
 	black, white := s.RGB(0, 0, 0), s.RGB(255, 255, 255)
@@ -98,10 +116,26 @@ func buildPresetTheme(preset string, dark bool) *ui.Theme {
 	t.AccentText = s.Hex(spec.accentText)
 	if dark {
 		t.Danger, t.Warning, t.Success = s.Hex("#f87171"), s.Hex("#fbbf24"), s.Hex("#34d399")
-		t.Selection, t.Focus, t.Scrollbar = t.Accent.Alpha(0.26), t.Accent.Alpha(0.75), t.Text.Alpha(0.32)
+		t.Selection, t.Focus, t.Scrollbar = t.Accent.Alpha(0.26), t.Accent.Alpha(0.75), t.Text.Alpha(0.26)
+		t.ScrollbarStyle = ui.ScrollbarStyle{
+			TrackWidth: scrollbarTrackWidth,
+			ThumbWidth: scrollbarThumbWidth,
+			MinLength:  28,
+			Thumb:      t.Text.Alpha(0.26),
+			Hover:      t.Text.Alpha(0.44),
+			Active:     t.Text.Alpha(0.62),
+		}
 	} else {
 		t.Danger, t.Warning, t.Success = s.Hex("#dc2626"), s.Hex("#d97706"), s.Hex("#059669")
-		t.Selection, t.Focus, t.Scrollbar = t.Accent.Alpha(0.20), t.Accent.Alpha(0.55), t.Text.Alpha(0.28)
+		t.Selection, t.Focus, t.Scrollbar = t.Accent.Alpha(0.20), t.Accent.Alpha(0.55), t.Text.Alpha(0.22)
+		t.ScrollbarStyle = ui.ScrollbarStyle{
+			TrackWidth: scrollbarTrackWidth,
+			ThumbWidth: scrollbarThumbWidth,
+			MinLength:  28,
+			Thumb:      t.Text.Alpha(0.22),
+			Hover:      t.Text.Alpha(0.40),
+			Active:     t.Text.Alpha(0.58),
+		}
 	}
 	return t
 }
@@ -113,6 +147,9 @@ func buildPresetThemeWithPrefs(preset string, dark bool, p ui.Preferences) *ui.T
 		t.TextMuted = t.TextMuted.Mix(t.Text, 0.4)
 		t.Focus.A = 255
 		t.Scrollbar = t.Scrollbar.Alpha(1.6)
+		t.ScrollbarStyle.Thumb = t.ScrollbarStyle.Thumb.Alpha(1.6)
+		t.ScrollbarStyle.Hover = t.ScrollbarStyle.Hover.Alpha(1.4)
+		t.ScrollbarStyle.Active = t.ScrollbarStyle.Active.Alpha(1.3)
 	}
 	if scale := p.TextScale; scale > 0 && scale != 1 {
 		t.FontSize *= scale

@@ -1,6 +1,9 @@
 package i18n
 
 import (
+	"io/fs"
+	"os"
+	"path/filepath"
 	"regexp"
 	"strings"
 	"testing"
@@ -64,5 +67,38 @@ func TestAllMessagesComplete(t *testing.T) {
 func TestMatchesAnyLanguage(t *testing.T) {
 	if !Matches("sync.mirrorRight", "镜像到右侧") || !Matches("sync.mirrorRight", "Mirror to right") || Matches("sync.mirrorRight", "向右更新") {
 		t.Fatal("Matches must accept every language of the same key only")
+	}
+}
+
+// 扫描所有 Go 源码中的 i18n.T / i18n.TArgs 字面量键，确保不会把拼写错误或缺失键带入发布版本。
+func TestAllSourceKeysExistInCatalog(t *testing.T) {
+	callRe := regexp.MustCompile(`\bi18n\.T(?:Args)?\("([^"]+)"`)
+	for _, dir := range []string{"..", "../../cmd"} {
+		err := filepath.WalkDir(dir, func(path string, d fs.DirEntry, err error) error {
+			if err != nil {
+				return err
+			}
+			if d.IsDir() || !strings.HasSuffix(path, ".go") || strings.HasSuffix(path, "_test.go") {
+				return nil
+			}
+			data, err := os.ReadFile(path)
+			if err != nil {
+				return err
+			}
+			for _, m := range callRe.FindAllStringSubmatch(string(data), -1) {
+				key := m[1]
+				// 跳过动态前缀拼接（例如 i18n.T("table.kind." + kind)）。
+				if strings.HasSuffix(key, ".") {
+					continue
+				}
+				if _, ok := messages[key]; !ok {
+					t.Errorf("%s references unknown i18n key %q", path, key)
+				}
+			}
+			return nil
+		})
+		if err != nil {
+			t.Fatalf("walk %s: %v", dir, err)
+		}
 	}
 }

@@ -399,7 +399,7 @@ func (a *workspaceState) renderHeaderContents() {
 		}
 
 		if a.hasUnseenUpdateBadge() {
-			compactBtn(i18n.TArgs("update.badgeAvailable", a.updateLatestVer), iconUpdateDownload, btnToolbar, false).
+			compactBtn(i18n.TArgs("update.badgeNew", a.updateLatestVer), iconUpdateDownload, btnToolbar, false).
 				Tooltip(i18n.T("update.title")).
 				OnClick(func() {
 					a.updateOpen = true
@@ -1145,33 +1145,43 @@ func (a *workspaceState) settingsModal() {
 		modKey = "Ctrl+"
 		shiftKey = "Ctrl+Shift+"
 	}
+	winSize := ui.Current().Size()
 	ui.Dialog(a.settingsOpenSig, func(panel ui.Element) {
 		panel.Label(func() string { _ = a.langSig.Get(); return i18n.T("settings.title") }).
 			OverlayShortcut(ui.Cmd, ui.KeyComma, func() {
 				a.settingsOpen = false
 				a.sync()
 			}).
-			Style(s.Width(580), s.MaxWidth(580), s.Padding(18, 20), s.Gap(12), s.Radius(12))
+			Style(s.Width(596), s.MaxWidth(596), s.Padding(18, 20), s.Gap(12), s.Radius(12))
 
-		ui.ScrollView().Style(s.Width(s.Fill), s.MaxHeight(680)).Children(func() {
-			ui.Column().Style(s.Width(s.Fill), s.Gap(12)).Children(func() {
+		// 顶部标题栏固定在滚动区上方，避免随内容滚出视口或被滚动条遮挡。
+		ui.Dynamic(func() {
+			_ = a.langSig.Get()
+			ui.Row().Style(s.Width(s.Fill), s.Align(s.Center)).Children(func() {
+				ui.Row().Style(s.Gap(6), s.Align(s.Center)).Children(func() {
+					ui.Icon(iconSliders).Style(s.Size(16, 16), s.TextColor(palTokens.baseAccent))
+					ui.Text(i18n.T("settings.title")).Style(s.FontSize(15), s.FontWeight(s.Bold), s.TextColor(palTokens.sidebarText))
+					statusPill(modKey+",", palTokens.sameFg, palTokens.sameBg)
+				})
+				ui.Box().Style(s.Grow(1))
+				iconCloseBtn(i18n.T("settings.close"), func() {
+					a.settingsOpen = false
+					a.sync()
+				})
+			})
+		})
+
+		ui.Box().Style(styleDividerH)
+
+		ui.ScrollView().Style(
+			s.Width(s.Fill),
+			s.MaxHeight(func() float32 {
+				return clampScrollHeight(winSize.Get().Height-230, 220, 620)
+			}),
+		).Children(func() {
+			ui.Column().Style(s.Width(s.Fill), s.Padding(2, scrollbarGutter, 2, 0), s.Gap(12)).Children(func() {
 				ui.Dynamic(func() {
 					_ = a.langSig.Get()
-					ui.Row().Style(s.Width(s.Fill), s.Align(s.Center)).Children(func() {
-						ui.Row().Style(s.Gap(6), s.Align(s.Center)).Children(func() {
-							ui.Icon(iconSliders).Style(s.Size(16, 16), s.TextColor(palTokens.baseAccent))
-							ui.Text(i18n.T("settings.title")).Style(s.FontSize(15), s.FontWeight(s.Bold), s.TextColor(palTokens.sidebarText))
-							statusPill(modKey+",", palTokens.sameFg, palTokens.sameBg)
-						})
-						ui.Box().Style(s.Grow(1))
-						iconCloseBtn(i18n.T("settings.close"), func() {
-							a.settingsOpen = false
-							a.sync()
-						})
-					})
-
-					ui.Box().Style(styleDividerH)
-
 					// 语言设置
 					ui.Column().Style(s.Width(s.Fill), s.Gap(5)).Children(func() {
 						ui.Text(i18n.T("settings.language")).Style(s.FontSize(12), s.FontWeight(s.Bold), s.TextColor(palTokens.sidebarText))
@@ -1308,7 +1318,7 @@ func (a *workspaceState) settingsModal() {
 						ui.Column().Style(s.Width(s.Fill), s.Padding(8, 10), s.Gap(8), styleSubtleCard).Children(func() {
 							ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(8)).Children(func() {
 								ui.Column().Style(s.Grow(1), s.Gap(2)).Children(func() {
-									ui.Text(i18n.T("settings.autoCheckUpdate")).Style(s.FontSize(11), s.FontWeight(s.Bold), s.TextColor(palTokens.sidebarText))
+									ui.Text(i18n.T("settings.autoCheckUpdates")).Style(s.FontSize(11), s.FontWeight(s.Bold), s.TextColor(palTokens.sidebarText))
 									ui.Text(i18n.T("settings.autoCheckUpdateHint")).Style(s.FontSize(10), s.TextColor(s.Palette.TextMuted))
 								})
 								ui.Switch(a.autoCheckUpdateSig, "")
@@ -1331,7 +1341,7 @@ func (a *workspaceState) settingsModal() {
 							if ts, err := time.Parse(time.RFC3339, a.lastUpdateCheck); err == nil {
 								displayTime = ts.Local().Format("2006-01-02 15:04")
 							}
-							ui.Text(i18n.TArgs("settings.lastChecked", displayTime)).Style(s.FontSize(10), s.TextColor(s.Palette.TextMuted))
+							ui.Text(i18n.TArgs("update.lastChecked", displayTime)).Style(s.FontSize(10), s.TextColor(s.Palette.TextMuted))
 						}
 						if a.updateStatus != "" {
 							ui.Text(a.updateStatus).Style(s.FontSize(11), s.TextColor(palTokens.baseAccent))
@@ -1362,17 +1372,18 @@ func (a *workspaceState) settingsModal() {
 						})
 					})
 				})
+			})
+		})
 
-				ui.Box().Style(styleDividerH)
+		ui.Box().Style(styleDividerH)
 
-				ui.Dynamic(func() {
-					_ = a.langSig.Get()
-					ui.Row().Style(s.Width(s.Fill), s.Justify(s.End)).Children(func() {
-						toolbarBtn(i18n.T("settings.close"), nil, btnPrimary, false).OnClick(func() {
-							a.settingsOpen = false
-							a.sync()
-						})
-					})
+		// 底部操作栏固定在滚动区下方，随时可见且不受滚动条影响。
+		ui.Dynamic(func() {
+			_ = a.langSig.Get()
+			ui.Row().Style(s.Width(s.Fill), s.Justify(s.End)).Children(func() {
+				toolbarBtn(i18n.T("settings.close"), nil, btnPrimary, false).OnClick(func() {
+					a.settingsOpen = false
+					a.sync()
 				})
 			})
 		})

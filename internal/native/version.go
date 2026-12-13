@@ -99,7 +99,7 @@ func (a *workspaceState) versionView() {
 			return
 		}
 
-		ui.Column().Style(s.Grow(1), s.Width(s.Fill), s.Padding(14, 16), s.Gap(12), s.Overflow(s.Scroll)).Children(func() {
+		ui.Column().Style(s.Grow(1), s.Width(s.Fill), s.Padding(14, 16+scrollbarTrackWidth, 14, 16), s.Gap(12), s.Overflow(s.Scroll)).Children(func() {
 			if a.infoKind == "pe" {
 				same := a.infoLeft == a.infoRight
 				note := i18n.T("version.different")
