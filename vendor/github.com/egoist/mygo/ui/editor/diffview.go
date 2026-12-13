@@ -46,12 +46,6 @@ type DiffState struct {
 	// compares lines with their line feeds, and marks a last line without
 	// one "No newline at end of file".
 	Editable bool
-	// OldEditable 允许编辑分栏左侧；默认关闭，保持上游只读行为。
-	OldEditable bool
-	// ExternalComparison 使用带版本检查的外部计算结果；等待结果期间不展示差异。
-	ExternalComparison bool
-	// OnEdit runs on the UI thread when either Old or New buffer changes.
-	OnEdit func()
 	// Inline highlights what changed within changed lines.
 	Inline DiffInline
 	// Indicators mark changed lines: with bars, + and -, or nothing.
@@ -152,15 +146,6 @@ type DiffState struct {
 	// editors, as State's.
 	RenderFindBar  func(bar ui.Element, f *FindBar)
 	RenderGoToLine func(bar ui.Element, g *GoToLineBar)
-	// CenterWidth and RenderCenter customize the center column between the
-	// two editors in split view; when CenterWidth <= 1 or RenderCenter is nil
-	// or Connectors is enabled, the built-in divider/connectors are used.
-	CenterWidth  float32
-	RenderCenter func(col ui.Element)
-	// Backgrounds and GutterMarks highlight line ranges and gutter lines on the
-	// old (0) and new (1) sides (for example, applied changes).
-	Backgrounds [2][]LineBackground
-	GutterMarks [2][]GutterMark
 
 	model diffModel
 	// changes is bumped as the changes found change, for the bindings
@@ -228,10 +213,8 @@ type DiffState struct {
 	move          func(dx float32)
 	// told is the range and place of the divider assistive technology
 	// was last told (tellRange).
-	told       [3]float32
-	unwatch    func()
-	unwatchOld func()
-	centerRev  uint64
+	told    [3]float32
+	unwatch func()
 	// mounts counts the viewer's mounts: a cleanup leaves the viewer to
 	// a mount made after its own.
 	mounts        int
@@ -362,12 +345,7 @@ func (d *DiffState) ensure() {
 		d.partial = nil
 		d.prepared = diffPrepared{}
 	}
-	if d.model.external != d.ExternalComparison {
-		d.model.external = d.ExternalComparison
-		d.model.oldVer, d.model.newVer = ^uint64(0), ^uint64(0)
-		d.model.ready = false
-	}
-	d.model.set(d.Old, d.New, !d.Editable && !d.OldEditable && !d.ExternalComparison)
+	d.model.set(d.Old, d.New, !d.Editable)
 	d.model.update()
 	// The lines revealed move with edits of the old text, as Keep makes,
 	// and go with it.
@@ -510,20 +488,14 @@ func (d *DiffState) GoToHunk(i int) {
 	}
 	h := d.model.hunks[i]
 	side := d.ActiveSide()
-	for _, s := range []DiffSide{DiffOld, DiffNew} {
-		ed := d.editorOf(s)
-		line := h.B0
-		if s == DiffOld {
-			line = h.A0
-		}
-		r := &ed.view.text
-		off := r.LineStart(min(line, max(0, r.LineCount()-1)))
-		rev := revealNone
-		if s == side {
-			rev = revealCenter
-		}
-		ed.setSels([]sel{ed.newSel(off, off)}, rev)
+	ed := d.editorOf(side)
+	line := h.B0
+	if side == DiffOld {
+		line = h.A0
 	}
+	r := &ed.view.text
+	off := r.LineStart(min(line, r.LineCount()-1))
+	ed.setSels([]sel{ed.newSel(off, off)}, revealCenter)
 }
 
 // Focus gives the keyboard to the editor of the active side when the
@@ -775,17 +747,12 @@ func (d *DiffState) editorOf(side DiffSide) *editor {
 func (d *DiffState) sideOptions(old bool) options {
 	// Both gutters as wide, so that both sides wrap alike.
 	digits := max(3, len(strconv.Itoa(max(d.Old.LineCount(), d.New.LineCount()))))
-	side := 1
-	if old {
-		side = 0
-	}
 	o := options{
-		readOnly: (old && !d.OldEditable) || (!old && !d.Editable), font: d.Font, lineHeight: d.LineHeight, tabSize: d.TabSize,
+		readOnly: old || !d.Editable, font: d.Font, lineHeight: d.LineHeight, tabSize: d.TabSize,
 		wrap: d.Wrap, lineNumbers: LineNumbersOn, whitespace: WhitespaceNone, autoClose: true,
 		theme: d.Theme, bindings: d.Bindings, multiCursorModifier: d.MultiCursorModifier, fitContent: d.FitContent, minDigits: digits,
 		scrollPastEnd:  d.ScrollPastEnd && !d.FitContent,
 		keepScrollbars: d.KeepScrollbars, hideScrollbars: d.NoScrollbars,
-		backgrounds: d.Backgrounds[side], gutterMarks: d.GutterMarks[side],
 		renderFindBar: d.RenderFindBar, renderGoToLine: d.RenderGoToLine,
 	}
 	o.scrollMargin = defaultScrollMargin
