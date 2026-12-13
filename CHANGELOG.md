@@ -4,6 +4,19 @@ All notable changes to this project are documented here. The format follows [Kee
 
 ## [Unreleased]
 
+## [1.3.0] - 2026-12-13
+
+### Added
+
+- **In-App Updates (`internal/native/update_ui.go`, `internal/updater`)**: Added a dual-engine in-app updater that uses MyGo 1.0's built-in signed `mygo.Updater` (Ed25519 verification, `.delta` binary patches, `mygo.App.Relaunch()`, and rollback notices) when signing is configured, and falls back to verified in-app GitHub Releases downloads with streaming progress (`ui.ProgressBar`), `SHA256SUMS.txt` verification, Markdown release notes (`ui/markdown`), skip-version persistence, startup silent auto-check, menu/sidebar/header badges, and Settings switches (`autoCheckUpdates`, `includePrereleases`).
+- **Command Palette (`Cmd+K` / `Ctrl+K`)**: Added a global native Command Palette powered by MyGo 1.0 `ui/command` for switching comparison modes, applying color palettes, toggling diff connectors, toggling the sidebar/options drawer, managing sessions, and checking for updates.
+- **Diff Connectors Toggle**: Added an option in text/file comparison to toggle MyGo 1.0's native `DiffState.Connectors` curved change bands between unaligned diff panes.
+
+### Changed
+
+- **MyGo `v1.0.0-beta.11` Reactive UI Migration**: Upgraded `github.com/egoist/mygo` from `v0.11.1` to `v1.0.0-beta.11`, removed the legacy `onevra` dependency (extracting all used Lucide SVG icons into `internal/native/icons.go`), and migrated the entire desktop workbench to MyGo 1.0 retained reactive signals (`ui.Signal`, `ui.Memo`, `ui.Watch`, `ui.Effect`), typed `style` bundles, `s.Palette.*` / `s.LightDark` dual themes (`c.SetThemes` with system accessibility preferences), native hidden titlebar & macOS vibrancy / Windows Mica shell, collapsible resizable `ui.Split` sidebar, `ui.Sidebar`, `ui.SearchField`, reactive `ui.List`, `ui.Segmented`, `ui.Switch`, `ui.Dialog`, `ui.AlertDialog`, `ui.ToastViewport`, `ui.ContentTransition`, `DiffState.OnView` minimap repainting, GPU `s.ClipInset` image comparison slider, and `-tags mygo_nowebview` builds.
+- **Controlled MyGo Patch**: Ported and refreshed the vendored editor diff patch to `patches/mygo-v1.0.0-beta.11-native.{patch,json}` with `DiffState.OnEdit` bidirectional buffer change hooks and `reactive.Untrack` center-column rendering.
+
 ## [1.2.0] - 2026-12-06
 
 ### Performance
@@ -147,7 +160,8 @@ First public release.
 - Merges treat a missing final newline as a change; merge output can be saved repeatedly.
 - `.reg` exports in UTF-16 with continued hex lines and ID3v2.4 tags are parsed correctly.
 
-[Unreleased]: https://github.com/jhzhang09/gocompare/compare/v1.2.0...HEAD
+[Unreleased]: https://github.com/jhzhang09/gocompare/compare/v1.3.0...HEAD
+[1.3.0]: https://github.com/jhzhang09/gocompare/compare/v1.2.0...v1.3.0
 [1.2.0]: https://github.com/jhzhang09/gocompare/compare/v1.1.0...v1.2.0
 [1.1.0]: https://github.com/jhzhang09/gocompare/compare/v1.0.0...v1.1.0
 [1.0.0]: https://github.com/jhzhang09/gocompare/compare/v0.3.4...v1.0.0
