@@ -4,6 +4,14 @@ All notable changes to this project are documented here. The format follows [Kee
 
 ## [Unreleased]
 
+## [1.3.1] - 2026-12-13
+
+### Fixed
+
+- **Unified Scrollbar Clearance & Theme Styling (`internal/native`)**: Configured a sleeker global `ui.ScrollbarStyle` (`TrackWidth: 10`, `ThumbWidth: 5`, refined light/dark/high-contrast hover & active states) and consistently reserved right/bottom scrollbar gutters across every scrollable view and list (`settingsModal`, `updateModal` release notes, directory compare, sync & merge previews, 3-way merge alignment list, table & version compare views, remote file chooser, and picture scroll canvas) so overlay scrollbars never cover buttons, switches, badges, or metadata.
+- **Pinned Preferences Header & Footer (`internal/native/workbench.go`)**: Moved the Preferences dialog title bar and bottom **Close** button outside the inner `ui.ScrollView` with responsive window-height clamping so they stay anchored and unobstructed while scrolling.
+- **Missing Update & Media Localization Keys (`internal/i18n`, `internal/native`)**: Fixed raw/mismatched i18n keys in the Settings update section (`settings.autoCheckUpdates`, `settings.autoCheckUpdateHint`, `settings.includePrereleasesHint`, `update.lastChecked`), header update badge (`update.badgeNew`), and Media Compare equal pill (`dir.same`), and added source-scanning and UI layout regression tests (`TestAllSourceKeysExistInCatalog`, `TestSettingsModalScrollbarClearanceAndI18n`).
+
 ## [1.3.0] - 2026-12-13
 
 ### Added
@@ -160,7 +168,8 @@ First public release.
 - Merges treat a missing final newline as a change; merge output can be saved repeatedly.
 - `.reg` exports in UTF-16 with continued hex lines and ID3v2.4 tags are parsed correctly.
 
-[Unreleased]: https://github.com/jhzhang09/gocompare/compare/v1.3.0...HEAD
+[Unreleased]: https://github.com/jhzhang09/gocompare/compare/v1.3.1...HEAD
+[1.3.1]: https://github.com/jhzhang09/gocompare/compare/v1.3.0...v1.3.1
 [1.3.0]: https://github.com/jhzhang09/gocompare/compare/v1.2.0...v1.3.0
 [1.2.0]: https://github.com/jhzhang09/gocompare/compare/v1.1.0...v1.2.0
 [1.1.0]: https://github.com/jhzhang09/gocompare/compare/v1.0.0...v1.1.0
