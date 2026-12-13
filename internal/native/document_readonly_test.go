@@ -35,6 +35,7 @@ func TestConvertedDocumentEditorReadOnly(t *testing.T) {
 		tt.SetDark(dark)
 		for mode := 0; mode <= 2; mode++ {
 			a.mode = mode
+			a.sync()
 			tt.Frame()
 			if mode == 0 {
 				if a.diff.Editable || a.diff.OldEditable {

@@ -105,7 +105,7 @@ func TestApplyPreservesFocusAndCenterGutterActions(t *testing.T) {
 	if !ok {
 		t.Fatal("missing center gutter right apply button #2")
 	}
-	tt.ClickAt(rightBtn2.X+rightBtn2.W/2, rightBtn2.Y+rightBtn2.H/2)
+	tt.ClickAt(ui.Point{X: rightBtn2.X + rightBtn2.W/2, Y: rightBtn2.Y + rightBtn2.H/2})
 	tt.Frame()
 
 	hunks := a.diff.Hunks()
@@ -201,7 +201,7 @@ func TestRestoreClearsUndoRedoStackAndHighlightsAppliedChanges(t *testing.T) {
 	}
 
 	// 点击中间列的“已应用到右侧”标记，应选中并高亮该已应用行区间。
-	tt.ClickAt(appliedRightBadge.X+appliedRightBadge.W/2, appliedRightBadge.Y+appliedRightBadge.H/2)
+	tt.ClickAt(ui.Point{X: appliedRightBadge.X + appliedRightBadge.W/2, Y: appliedRightBadge.Y + appliedRightBadge.H/2})
 	tt.Frame()
 	if sel, hasSel := a.diff.SelectedLines(); !hasSel || sel != (editor.DiffLineRange{Side: editor.DiffNew, Start: 1, End: 1}) {
 		t.Fatalf("clicking center applied badge did not select range: %+v %v", sel, hasSel)
@@ -314,7 +314,7 @@ func TestDiffMinimapScrollPastEndAndFocus(t *testing.T) {
 	if !ok || mm.W <= 0 || mm.H <= 0 {
 		t.Fatalf("diff minimap not rendered: ok=%v bounds=%+v", ok, mm)
 	}
-	tt.ClickAt(mm.X+mm.W/2, mm.Y+mm.H*0.92)
+	tt.ClickAt(ui.Point{X: mm.X + mm.W/2, Y: mm.Y + mm.H*0.92})
 	tt.Frame()
 	if a.diff.ScrollY() <= 0 {
 		t.Fatalf("expected clicking bottom of minimap to scroll down, got ScrollY=%v", a.diff.ScrollY())

@@ -49,7 +49,7 @@ func TestFrameworkIsTheLinkedModule(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if version != "v0.11.1" {
+	if version != "v1.0.0-beta.11" {
 		t.Fatalf("framework %s", version)
 	}
 }

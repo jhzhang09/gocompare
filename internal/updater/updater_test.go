@@ -2,9 +2,14 @@ package updater
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"strconv"
+	"strings"
 	"testing"
 	"time"
 )
@@ -183,5 +188,134 @@ func TestFindAssetByProduct(t *testing.T) {
 		if a == nil || a.Name != tc.want {
 			t.Errorf("%s/%s product %d = %+v, want %s", tc.goos, tc.goarch, tc.product, a, tc.want)
 		}
+	}
+}
+
+func TestCheckAllPrereleasesAndChecksums(t *testing.T) {
+	releases := []Release{
+		{TagName: "v2.1.0-draft", Draft: true, Prerelease: false},
+		{
+			TagName:    "v2.0.0-beta.1",
+			Prerelease: true,
+			Body:       "## Beta Notes\n- New features",
+			HTMLURL:    "https://github.com/jhzhang09/gocompare/releases/tag/v2.0.0-beta.1",
+			Assets: []Asset{
+				{Name: "gocompare-2.0.0-beta.1.dmg", Size: 1024, BrowserDownloadURL: "https://example.com/beta.dmg"},
+				{Name: "gocompare_2.0.0-beta.1_amd64.deb", Size: 1024, BrowserDownloadURL: "https://example.com/beta.deb"},
+				{Name: "gocompare-2.0.0-beta.1-linux-arm64.tar.gz", Size: 1024, BrowserDownloadURL: "https://example.com/beta-arm64.tar.gz"},
+				{Name: "gocompare-setup-2.0.0-beta.1-amd64.exe", Size: 1024, BrowserDownloadURL: "https://example.com/beta.exe"},
+				{Name: "SHA256SUMS.txt", BrowserDownloadURL: "https://example.com/SHA256SUMS.txt"},
+			},
+		},
+		{
+			TagName:    "v1.9.0",
+			Prerelease: false,
+			Body:       "Stable release",
+			HTMLURL:    "https://github.com/jhzhang09/gocompare/releases/tag/v1.9.0",
+			Assets: []Asset{
+				{Name: "gocompare-1.9.0.dmg", Size: 512, BrowserDownloadURL: "https://example.com/stable.dmg"},
+				{Name: "gocompare_1.9.0_amd64.deb", Size: 512, BrowserDownloadURL: "https://example.com/stable.deb"},
+				{Name: "gocompare-1.9.0-linux-arm64.tar.gz", Size: 512, BrowserDownloadURL: "https://example.com/stable-arm64.tar.gz"},
+				{Name: "gocompare-setup-1.9.0-amd64.exe", Size: 512, BrowserDownloadURL: "https://example.com/stable.exe"},
+				{Name: "SHA256SUMS.txt", BrowserDownloadURL: "https://example.com/stable-sums.txt"},
+			},
+		},
+	}
+
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_ = json.NewEncoder(w).Encode(releases)
+	}))
+	defer ts.Close()
+
+	// Stable channel ignores draft and prerelease.
+	stable, err := CheckAll(context.Background(), ts.URL, "v1.8.0", ProductApp, false)
+	if err != nil {
+		t.Fatalf("CheckAll stable: %v", err)
+	}
+	if !stable.HasUpdate || stable.LatestVersion != "v1.9.0" || stable.ChecksumsURL != "https://example.com/stable-sums.txt" {
+		t.Fatalf("unexpected stable result: %+v", stable)
+	}
+
+	// Prerelease channel picks the newer beta while skipping draft.
+	pre, err := CheckAll(context.Background(), ts.URL, "v1.9.0", ProductApp, true)
+	if err != nil {
+		t.Fatalf("CheckAll prerelease: %v", err)
+	}
+	if !pre.HasUpdate || pre.LatestVersion != "v2.0.0-beta.1" || pre.ChecksumsURL != "https://example.com/SHA256SUMS.txt" {
+		t.Fatalf("unexpected prerelease result: %+v", pre)
+	}
+}
+
+func TestParseChecksum(t *testing.T) {
+	body := "" +
+		"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa  gocompare-1.0.0.dmg\n" +
+		"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb *./gocompare_1.0.0_amd64.deb\n" +
+		"# comment line\n"
+	if got, err := ParseChecksum(body, "gocompare-1.0.0.dmg"); err != nil || got != "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa" {
+		t.Fatalf("got %q err=%v", got, err)
+	}
+	if got, err := ParseChecksum(body, "gocompare_1.0.0_amd64.deb"); err != nil || got != "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb" {
+		t.Fatalf("got %q err=%v", got, err)
+	}
+	if got, err := ParseChecksum(body, "missing.exe"); err == nil || got != "" {
+		t.Fatalf("expected error for missing asset, got %q err=%v", got, err)
+	}
+}
+
+func TestDownloadAssetAndChecksumVerification(t *testing.T) {
+	payload := []byte("gocompare-update-installer-payload-1234567890")
+	sum := sha256.Sum256(payload)
+	wantHash := hex.EncodeToString(sum[:])
+
+	mux := http.NewServeMux()
+	mux.HandleFunc("/pkg.tar.gz", func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Length", strconv.Itoa(len(payload)))
+		_, _ = w.Write(payload)
+	})
+	mux.HandleFunc("/SHA256SUMS.txt", func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write([]byte(wantHash + "  pkg.tar.gz\n"))
+	})
+	ts := httptest.NewServer(mux)
+	defer ts.Close()
+
+	// FetchExpectedSHA256
+	gotHash, err := FetchExpectedSHA256(context.Background(), ts.URL+"/SHA256SUMS.txt", "pkg.tar.gz")
+	if err != nil || gotHash != wantHash {
+		t.Fatalf("FetchExpectedSHA256 = %q, %v; want %q", gotHash, err, wantHash)
+	}
+
+	// Verified download with progress callbacks.
+	destDir := t.TempDir()
+	var lastDone, lastTotal int64
+	localPath, err := DownloadAsset(context.Background(), ts.URL+"/pkg.tar.gz", destDir, "pkg.tar.gz", gotHash, func(done, total int64) {
+		lastDone, lastTotal = done, total
+	})
+	if err != nil {
+		t.Fatalf("DownloadAsset failed: %v", err)
+	}
+	if lastDone != int64(len(payload)) || lastTotal != int64(len(payload)) {
+		t.Fatalf("unexpected progress: %d/%d", lastDone, lastTotal)
+	}
+	data, err := os.ReadFile(localPath)
+	if err != nil || string(data) != string(payload) {
+		t.Fatalf("downloaded content mismatch: %q err=%v", string(data), err)
+	}
+
+	// Checksum mismatch removes temp file and fails cleanly.
+	badHash := strings.Repeat("0", 64)
+	if _, err := DownloadAsset(context.Background(), ts.URL+"/pkg.tar.gz", t.TempDir(), "pkg.tar.gz", badHash, nil); err == nil {
+		t.Fatal("expected error on SHA-256 mismatch")
+	}
+
+	// Non-HTTPS external host is rejected.
+	if _, err := DownloadAsset(context.Background(), "http://example.com/pkg.tar.gz", t.TempDir(), "pkg.tar.gz", "", nil); err == nil {
+		t.Fatal("expected error on non-HTTPS remote URL")
+	}
+
+	// Cancelled context aborts download.
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	if _, err := DownloadAsset(ctx, ts.URL+"/pkg.tar.gz", t.TempDir(), "pkg.tar.gz", "", nil); err == nil {
+		t.Fatal("expected error on canceled context")
 	}
 }

@@ -6,8 +6,8 @@ import (
 	"image"
 	"image/color"
 
+	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
-	"github.com/oneo-me/onevra/source/components"
 	"gocompare/internal/i18n"
 	"gocompare/internal/picture"
 )
@@ -126,6 +126,7 @@ func (a *workspaceState) showPicture(mode int) {
 	}
 	a.pictureMode = mode
 	a.renderPicture()
+	a.sync()
 }
 
 // setPictureTolerance 修改容差。容差影响统计、容差图和替换颜色，所以总是重算。
@@ -135,6 +136,7 @@ func (a *workspaceState) setPictureTolerance(tol uint8) {
 	}
 	a.pictureTol = tol
 	a.renderPicture()
+	a.sync()
 }
 
 // toggleFlip 切换一侧图片的水平或垂直翻转；再点一次恢复原方向。
@@ -148,6 +150,7 @@ func (a *workspaceState) toggleFlip(side int, vertical bool) {
 		a.pictureFlips[side].H = !a.pictureFlips[side].H
 	}
 	a.renderPicture()
+	a.sync()
 }
 
 func (a *workspaceState) showTolerance(tol uint8) {
@@ -230,7 +233,6 @@ func buildPicture(left, right image.Image, mode int, tol uint8) (*image.RGBA, st
 		}
 		return picture.ToleranceMap(left, right, tol), note, summary
 	case pictureReplace:
-		// 以左图左上角像素作为背景色，两侧按同一颜色和容差替换，保证对照是对称的。
 		b := left.Bounds()
 		from := left.At(b.Min.X, b.Min.Y)
 		out := picture.SideBySide(
@@ -245,98 +247,114 @@ func buildPicture(left, right image.Image, mode int, tol uint8) (*image.RGBA, st
 	}
 }
 
-func (a *workspaceState) pictureView(c *ui.Context) {
-	t := c.Theme()
-	pal := paletteFor(t)
-	loaded := a.pictureLeft != nil && a.pictureRight != nil
-	disabled := a.busy || !loaded
-
-	modeBtn := func(label string, active bool, fn func()) {
-		btn := toggleBtn(c, label, active, disabled)
-		if btn.Clicked() {
-			fn()
-		}
+func (a *workspaceState) pictureView() {
+	type toolbarKey struct {
+		loaded bool
+		mode   int
+		zoom   int
+		flips  [2]pictureFlip
+		lang   i18n.Language
 	}
-	// 窄窗口下按钮自动换行，不会被裁掉。
-	ui.Row(c).Wrap().MinHeight(38).Padding(5, 14).Gap(5).AlignItems(ui.Center).Background(pal.cardBg).BorderWidth(0, 0, 1, 0).BorderColor(pal.cardBorder).Children(func() {
-		modeBtn(i18n.T("picture.modeSide"), a.pictureMode == pictureSide, func() { a.showPicture(pictureSide) })
-		modeBtn(i18n.T("picture.modeSlider"), a.pictureMode == pictureCompare, func() { a.showPicture(pictureCompare) })
-		modeBtn(i18n.T("picture.modeOverlay"), a.pictureMode == pictureOverlay, func() { a.showPicture(pictureOverlay) })
-		modeBtn(i18n.T("picture.modeDifference"), a.pictureMode == pictureDifference, func() { a.showPicture(pictureDifference) })
-		modeBtn(i18n.T("picture.modeTolerance"), a.pictureMode == pictureTolerance, func() { a.showPicture(pictureTolerance) })
-		ui.Divider(c).Height(14)
-		modeBtn(i18n.T("picture.modeReplace"), a.pictureMode == pictureReplace, func() { a.showPicture(pictureReplace) })
-		if loaded {
-			ui.Divider(c).Height(14)
-			modeBtn(i18n.T("picture.zoomFit"), a.pictureZoom == pictureZoomFit, func() { a.pictureZoom = pictureZoomFit })
-			modeBtn(i18n.T("picture.zoom100"), a.pictureZoom == pictureZoom100, func() { a.pictureZoom = pictureZoom100 })
-			modeBtn(i18n.T("picture.zoom200"), a.pictureZoom == pictureZoom200, func() { a.pictureZoom = pictureZoom200 })
-			modeBtn(i18n.T("picture.zoomGrid"), a.pictureZoom == pictureZoomGrid, func() { a.pictureZoom = pictureZoomGrid })
-			ui.Divider(c).Height(14)
-			a.pictureFlipControls(c, pal, disabled)
+	tbKey := ui.NewMemo(func() toolbarKey {
+		_ = a.rev.Get()
+		return toolbarKey{
+			loaded: a.pictureLeft != nil && a.pictureRight != nil,
+			mode:   a.pictureMode,
+			zoom:   a.pictureZoom,
+			flips:  a.pictureFlips,
+			lang:   i18n.CurrentLanguage(),
 		}
 	})
 
-	if loaded {
-		a.pictureStatusRow(c, pal, disabled)
-	}
-
-	if a.pictureBitmap == nil || a.pictureResult == nil {
-		if a.err == "" {
-			a.modeEmptyView(c, pal, kindPicture)
+	ui.Dynamic(func() {
+		tk := tbKey.Get()
+		isDisabled := func() bool { _ = a.rev.Get(); return a.busy || !tk.loaded }
+		modeBtn := func(label string, active bool, fn func()) {
+			toggleBtn(label, active, false).Disabled(isDisabled).OnClick(fn)
 		}
-		return
-	}
-	a.pictureCanvas(c, pal)
+
+		ui.Row().Style(
+			s.Width(s.Fill), s.Wrap(true), s.MinHeight(38), s.Padding(5, 14), s.Gap(5), s.Align(s.Center),
+			s.Background(palTokens.cardBg), s.BorderWidth(0, 0, 1, 0), s.BorderColor(palTokens.cardBorder),
+		).Children(func() {
+			modeBtn(i18n.T("picture.modeSide"), tk.mode == pictureSide, func() { a.showPicture(pictureSide) })
+			modeBtn(i18n.T("picture.modeSlider"), tk.mode == pictureCompare, func() { a.showPicture(pictureCompare) })
+			modeBtn(i18n.T("picture.modeOverlay"), tk.mode == pictureOverlay, func() { a.showPicture(pictureOverlay) })
+			modeBtn(i18n.T("picture.modeDifference"), tk.mode == pictureDifference, func() { a.showPicture(pictureDifference) })
+			modeBtn(i18n.T("picture.modeTolerance"), tk.mode == pictureTolerance, func() { a.showPicture(pictureTolerance) })
+			ui.Box().Style(styleDividerV)
+			modeBtn(i18n.T("picture.modeReplace"), tk.mode == pictureReplace, func() { a.showPicture(pictureReplace) })
+			if tk.loaded {
+				ui.Box().Style(styleDividerV)
+				modeBtn(i18n.T("picture.zoomFit"), tk.zoom == pictureZoomFit, func() { a.pictureZoom = pictureZoomFit; a.bump() })
+				modeBtn(i18n.T("picture.zoom100"), tk.zoom == pictureZoom100, func() { a.pictureZoom = pictureZoom100; a.bump() })
+				modeBtn(i18n.T("picture.zoom200"), tk.zoom == pictureZoom200, func() { a.pictureZoom = pictureZoom200; a.bump() })
+				modeBtn(i18n.T("picture.zoomGrid"), tk.zoom == pictureZoomGrid, func() { a.pictureZoom = pictureZoomGrid; a.bump() })
+				ui.Box().Style(styleDividerV)
+				a.pictureFlipControls(false)
+			}
+		})
+	})
+
+	ui.Dynamic(func() {
+		_ = a.rev.Get()
+		loaded := a.pictureLeft != nil && a.pictureRight != nil
+		disabled := a.busy || !loaded
+		if loaded {
+			a.pictureStatusRow(disabled)
+		}
+		if a.pictureBitmap == nil || a.pictureResult == nil {
+			if a.err == "" {
+				a.modeEmptyView(kindPicture)
+			}
+			return
+		}
+		a.pictureCanvas()
+	})
 }
 
-// pictureStatusRow 显示容差滑块和缓存的差异统计（翻转开关在上方模式工具栏）；统计在后台随画布一起计算，绘制时不扫描像素。
-func (a *workspaceState) pictureStatusRow(c *ui.Context, pal uiPalette, disabled bool) {
-	t := c.Theme()
-	ui.Row(c).Wrap().MinHeight(34).Padding(5, 14).Gap(8).AlignItems(ui.Center).Background(pal.subtleSurface).BorderWidth(0, 0, 1, 0).BorderColor(pal.cardBorder).Children(func() {
-		ui.Text(c, i18n.TArgs("picture.toleranceValue", a.pictureTol)).Shrink(0).FontSize(11).TextColor(t.TextMuted).SingleLine()
-		a.pictureTolSlider = float64(a.pictureTol)
-		sl := components.Slider(c, &a.pictureTolSlider, 0, 255).Label(i18n.T("picture.toleranceSlider"))
-		sl.Width(160).Shrink(0).Disabled(disabled)
-		if sl.Changed() {
-			a.setPictureTolerance(uint8(a.pictureTolSlider + 0.5))
-		}
-		ui.Box(c).Grow(1)
+// pictureStatusRow 显示容差滑块和缓存的差异统计；统计在后台随画布一起计算，绘制时不扫描像素。
+func (a *workspaceState) pictureStatusRow(disabled bool) {
+	ui.Row().Style(
+		s.Width(s.Fill), s.Wrap(true), s.MinHeight(34), s.Padding(5, 14), s.Gap(8), s.Align(s.Center),
+		s.Background(palTokens.subtleSurface), s.BorderWidth(0, 0, 1, 0), s.BorderColor(palTokens.cardBorder),
+	).Children(func() {
+		ui.Text(i18n.TArgs("picture.toleranceValue", a.pictureTol)).Style(s.Shrink(0), s.FontSize(11), s.TextColor(s.Palette.TextMuted), s.SingleLine(true))
+		ui.Slider(a.pictureTolSig, 0, 255).Label(i18n.T("picture.toleranceSlider")).Disabled(disabled).Style(s.Width(160), s.Shrink(0))
+		ui.Box().Style(s.Grow(1))
 		lb, rb := a.pictureLeft.Bounds(), a.pictureRight.Bounds()
-		statusPill(c, fmt.Sprintf("%d×%d vs %d×%d px", lb.Dx(), lb.Dy(), rb.Dx(), rb.Dy()), pal.sameFg, pal.sameBg)
-		s := a.pictureSummary
+		statusPill(fmt.Sprintf("%d×%d vs %d×%d px", lb.Dx(), lb.Dy(), rb.Dx(), rb.Dy()), palTokens.sameFg, palTokens.sameBg)
+		sum := a.pictureSummary
 		switch {
-		case s.Total == 0:
-		case !s.Found:
-			// 翻转后才一致时要说清楚，避免误以为原图相同。
+		case sum.Total == 0:
+		case !sum.Found:
 			key := "picture.identical"
 			if a.pictureFlips != ([2]pictureFlip{}) {
 				key = "picture.identicalFlipped"
 			}
-			statusPill(c, i18n.T(key), pal.successFg, pal.successBg)
-		case !s.SameSize:
-			statusPill(c, i18n.T("picture.sizeMismatch"), pal.diffFg, pal.diffBg)
+			statusPill(i18n.T(key), palTokens.successFg, palTokens.successBg)
+		case !sum.SameSize:
+			statusPill(i18n.T("picture.sizeMismatch"), palTokens.diffFg, palTokens.diffBg)
 		default:
-			statusPill(c, i18n.TArgs("picture.diffFound", s.First.X, s.First.Y), pal.diffFg, pal.diffBg)
+			statusPill(i18n.TArgs("picture.diffFound", sum.First.X, sum.First.Y), palTokens.diffFg, palTokens.diffBg)
 		}
-		if s.Total > 0 && s.Found {
-			percent := float64(s.Exceeding) * 100 / float64(s.Total)
-			statusPill(c, i18n.TArgs("picture.exceedCount", s.Exceeding, percent), pal.diffFg, pal.diffBg)
+		if sum.Total > 0 && sum.Found {
+			percent := float64(sum.Exceeding) * 100 / float64(sum.Total)
+			statusPill(i18n.TArgs("picture.exceedCount", sum.Exceeding, percent), palTokens.diffFg, palTokens.diffBg)
 		}
 		if a.pictureNote != "" {
-			fg, bg := pal.baseAccent, pal.baseBg
+			fg, bg := palTokens.baseAccent, palTokens.baseBg
 			switch a.pictureNote {
 			case "picture.outOfTolerance":
-				fg, bg = pal.diffFg, pal.diffBg
+				fg, bg = palTokens.diffFg, palTokens.diffBg
 			case "picture.withinTolerance":
-				fg, bg = pal.successFg, pal.successBg
+				fg, bg = palTokens.successFg, palTokens.successBg
 			}
-			statusPill(c, i18n.T(a.pictureNote), fg, bg)
+			statusPill(i18n.T(a.pictureNote), fg, bg)
 		}
 	})
 }
 
-// flipNote 返回图例里的翻转说明；未翻转时为空。
 func flipNote(f pictureFlip) string {
 	switch {
 	case f.H && f.V:
@@ -349,13 +367,11 @@ func flipNote(f pictureFlip) string {
 	return ""
 }
 
-// pictureFlipControls 为左右两侧各放一组水平／垂直翻转开关，明确翻转的是哪一张，再点一次即恢复。
-func (a *workspaceState) pictureFlipControls(c *ui.Context, pal uiPalette, disabled bool) {
+func (a *workspaceState) pictureFlipControls(disabled bool) {
 	for side := 0; side < 2; side++ {
 		side := side
-		// 状态栏空间不足时由右侧的统计药丸收缩，翻转开关保持完整、两组之间留出间距。
-		ui.Row(c).Gap(3).Shrink(0).Margin(0, 6, 0, 0).AlignItems(ui.Center).Children(func() {
-			sideBadge(c, side, pal)
+		ui.Row().Style(s.Gap(3), s.Shrink(0), s.Margin(0, 6, 0, 0), s.Align(s.Center)).Children(func() {
+			sideBadge(side)
 			for _, vertical := range []bool{false, true} {
 				vertical := vertical
 				active := a.pictureFlips[side].H
@@ -364,83 +380,103 @@ func (a *workspaceState) pictureFlipControls(c *ui.Context, pal uiPalette, disab
 					active = a.pictureFlips[side].V
 					textKey, labelKey = "picture.flipV", []string{"picture.flipLeftV", "picture.flipRightV"}[side]
 				}
-				btn := toggleBtn(c.Key(labelKey), i18n.T(textKey), active, disabled).Label(i18n.T(labelKey))
-				if btn.Clicked() {
+				toggleBtn(i18n.T(textKey), active, disabled).Label(i18n.T(labelKey)).OnClick(func() {
 					a.toggleFlip(side, vertical)
-				}
+				})
 			}
 		})
 	}
 }
 
-func (a *workspaceState) pictureCanvas(c *ui.Context, pal uiPalette) {
-	t := c.Theme()
+func (a *workspaceState) pictureCanvas() {
 	b := a.pictureResult.Bounds()
 	bw, bh := float32(b.Dx()), float32(b.Dy())
 	sideBySide := a.pictureMode == pictureSide || a.pictureMode == pictureReplace
 	legend := func(width float32, side int, img image.Image) {
-		// width > 0 按图片宽度对齐；0 平分可用宽度；负数按内容自适应。
-		row := ui.Row(c).Gap(4).AlignItems(ui.Center)
+		row := ui.Row().Style(s.Gap(4), s.Align(s.Center))
 		switch {
 		case width > 0:
-			row.Width(width)
+			row.Style(s.Width(width))
 		case width == 0:
-			row.Grow(1).Basis(0)
+			row.Style(s.Grow(1), s.Basis(0))
 		}
 		row.Children(func() {
-			sideBadge(c, side, pal)
-			ui.Text(c, i18n.T([]string{"picture.leftImage", "picture.rightImage"}[side])).FontSize(11).Bold().TextColor(pal.sidebarText)
-			ui.Text(c, fmt.Sprintf("%d×%d px", img.Bounds().Dx(), img.Bounds().Dy())).FontSize(10).TextColor(t.TextMuted)
+			sideBadge(side)
+			ui.Text(i18n.T([]string{"picture.leftImage", "picture.rightImage"}[side])).Style(s.FontSize(11), s.FontWeight(s.Bold), s.TextColor(palTokens.sidebarText))
+			ui.Text(fmt.Sprintf("%d×%d px", img.Bounds().Dx(), img.Bounds().Dy())).Style(s.FontSize(10), s.TextColor(s.Palette.TextMuted))
 			if note := flipNote(a.pictureFlips[side]); note != "" {
-				ui.Text(c, note).FontSize(10).Bold().TextColor(pal.baseAccent)
+				ui.Text(note).Style(s.FontSize(10), s.FontWeight(s.Bold), s.TextColor(palTokens.baseAccent))
 			}
 		})
 	}
 
+	// 卷帘对比模式：使用 MyGo 1.0 原生 s.Direction(s.Stacked) + s.ClipInset GPU 裁剪实现
 	if a.pictureMode == pictureCompare && a.pictureSideBitmaps[0] != nil && a.pictureSideBitmaps[1] != nil {
-		if a.pictureSliderPos < 0 || a.pictureSliderPos > 100 {
-			a.pictureSliderPos = 50
-		}
-		ui.Column(c).Grow(1).FillWidth().Padding(12, 16).Gap(6).Children(func() {
-			ui.Row(c).FillWidth().Children(func() {
+		ui.Column().Style(s.Grow(1), s.Width(s.Fill), s.Padding(12, 16), s.Gap(6)).Children(func() {
+			ui.Row().Style(s.Width(s.Fill)).Children(func() {
 				legend(0, 0, a.pictureLeft)
 				legend(0, 1, a.pictureRight)
 			})
-			cmp := components.ImageCompare(
-				c,
-				&a.pictureSliderPos,
-				func() {
-					components.Image(c, a.pictureSideBitmaps[0]).Fill().Fit(ui.Contain)
-				},
-				func() {
-					components.Image(c, a.pictureSideBitmaps[1]).Fill().Fit(ui.Contain)
-				},
-				components.ImageCompareOptions{
-					BeforeLabel: i18n.T("picture.leftImage"),
-					AfterLabel:  i18n.T("picture.rightImage"),
-					AspectRatio: -1,
-					Default:     50,
-				},
-			)
-			cmp.Element.Grow(1).FillWidth().Label(i18n.T("a11y.pictureCanvas"))
+			var stage ui.Element
+			updatePos := func(x float32) {
+				if bounds := stage.Bounds(); bounds.W > 0 {
+					pct := max(float32(0), min(float32(100), x*100/bounds.W))
+					a.pictureSliderPos = pct
+					a.pictureSliderSig.Set(pct)
+				}
+			}
+			stage = ui.Box().Ref(&stage).Label(i18n.T("a11y.pictureCanvas")).Style(
+				s.Grow(1), s.Width(s.Fill), s.Direction(s.Stacked), s.Overflow(s.Clip),
+				s.Radius(8), borderAttr(1, palTokens.cardBorder), s.Cursor(s.CursorResizeEW),
+			).OnPointer(func(ev ui.PointerEvent) {
+				if ev.Kind == ui.PointerPress || (ev.Kind == ui.PointerMove && ev.Button == 0) {
+					updatePos(ev.X)
+				}
+			}).DrawOver(func(p *ui.Painter, r ui.Rect) {
+				if r.W <= 0 || r.H <= 0 {
+					return
+				}
+				pct := a.pictureSliderSig.Peek()
+				x := r.X + r.W*pct/100
+				p.Fill(ui.Rect{X: x - 1, Y: r.Y, W: 2, H: r.H}, p.Theme().Accent, 0)
+				handle := ui.Rect{X: x - 12, Y: r.Y + r.H/2 - 12, W: 24, H: 24}
+				p.Fill(handle, p.Theme().Surface, 12)
+				p.Border(handle, p.Theme().Accent, 1.5, 12)
+			})
+			ui.Effect(func() {
+				_ = a.pictureSliderSig.Get()
+				if stage.Valid() {
+					stage.Repaint()
+				}
+			})
+			stage.Children(func() {
+				ui.Image(a.pictureSideBitmaps[1]).Fit(ui.Contain).Style(styleFill)
+				ui.Box().Style(
+					styleFill,
+					s.ClipInset(func() s.Inset {
+						return s.Inset{Right: 100 - a.pictureSliderSig.Get(), Percent: true}
+					}),
+				).Children(func() {
+					ui.Image(a.pictureSideBitmaps[0]).Fit(ui.Contain).Style(styleFill)
+				})
+			})
 		})
 		return
 	}
 
 	if a.pictureZoom == pictureZoomFit {
-		// 适应窗口交给框架按可用区域等比缩放：小图放大（像素化显示），大图只缩小不放大。
 		fit := ui.ScaleDown
 		if bw <= 256 && bh <= 256 {
 			fit = ui.Contain
 		}
-		ui.Column(c).Grow(1).FillWidth().Padding(12, 16).Gap(6).Children(func() {
+		ui.Column().Style(s.Grow(1), s.Width(s.Fill), s.Padding(12, 16), s.Gap(6)).Children(func() {
 			if sideBySide {
-				ui.Row(c).FillWidth().Children(func() {
+				ui.Row().Style(s.Width(s.Fill)).Children(func() {
 					legend(0, 0, a.pictureLeft)
 					legend(0, 1, a.pictureRight)
 				})
 			}
-			components.Image(c, a.pictureBitmap).Fit(fit).Grow(1).FillWidth().Label(i18n.T("a11y.pictureCanvas"))
+			ui.Image(a.pictureBitmap).Fit(fit).Label(i18n.T("a11y.pictureCanvas")).Style(s.Grow(1), s.Width(s.Fill))
 		})
 		return
 	}
@@ -453,25 +489,24 @@ func (a *workspaceState) pictureCanvas(c *ui.Context, pal uiPalette) {
 		scale = pictureCanvasScale
 	}
 	w, h := bw*scale, bh*scale
-	ui.ScrollBoth(c).Grow(1).FillWidth().Children(func() {
-		ui.Column(c).Padding(12, 16).Gap(6).AlignSelf(ui.Start).Children(func() {
+	ui.Box().Style(s.Grow(1), s.Width(s.Fill), s.Overflow(s.ScrollBoth)).Children(func() {
+		ui.Column().Style(s.Padding(12, 16), s.Gap(6), s.AlignSelf(s.Start)).Children(func() {
 			if sideBySide {
 				lw := float32(a.pictureLeft.Bounds().Dx()) * scale
 				rw := float32(a.pictureRight.Bounds().Dx()) * scale
 				if lw >= 120 {
-					ui.Row(c).Width(w).Children(func() {
+					ui.Row().Style(s.Width(w)).Children(func() {
 						legend(lw, 0, a.pictureLeft)
 						legend(rw, 1, a.pictureRight)
 					})
 				} else {
-					// 单侧太窄时图例不按图片宽度对齐，改为紧凑排列，翻转状态仍然可见。
-					ui.Row(c).Gap(12).Children(func() {
+					ui.Row().Style(s.Gap(12)).Children(func() {
 						legend(-1, 0, a.pictureLeft)
 						legend(-1, 1, a.pictureRight)
 					})
 				}
 			}
-			components.Image(c, a.pictureBitmap).Size(w, h).MaxWidth(w).MaxHeight(h).AlignSelf(ui.Start).Label(i18n.T("a11y.pictureCanvas"))
+			ui.Image(a.pictureBitmap).Label(i18n.T("a11y.pictureCanvas")).Style(s.Size(s.Px(w), s.Px(h)), s.MaxWidth(w), s.MaxHeight(h), s.AlignSelf(s.Start))
 		})
 	})
 }

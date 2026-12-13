@@ -7,13 +7,12 @@ import (
 	"path/filepath"
 	"runtime"
 	"strings"
+	"time"
 
 	"github.com/egoist/mygo"
+	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 	"github.com/egoist/mygo/ui/editor"
-	"github.com/oneo-me/onevra/source/components"
-	"github.com/oneo-me/onevra/source/icons/lucide"
-	"github.com/oneo-me/onevra/source/shells/sidebar"
 	"gocompare/internal/brand"
 	"gocompare/internal/document"
 	"gocompare/internal/i18n"
@@ -70,6 +69,7 @@ func (a *workspaceState) selectKind(kind int) {
 			if kind == kindScratch {
 				a.ensureScratch()
 				a.refreshComparison()
+				a.syncDiffOptions()
 				a.message = i18n.T("status.scratchReady")
 			} else {
 				a.message = i18n.T("status.selectSource")
@@ -79,10 +79,13 @@ func (a *workspaceState) selectKind(kind int) {
 				a.paths = [2]string{}
 				a.ensureScratch()
 				a.refreshComparison()
+				a.syncDiffOptions()
 			} else if kind == kindFile && a.panes[0] != nil {
 				a.refreshComparison()
+				a.syncDiffOptions()
 			}
 		}
+		a.sync()
 	})
 }
 
@@ -131,6 +134,8 @@ func (a *workspaceState) selectHunk(i int) {
 	focusHunk(diff, hunks[i])
 	a.hunkFocus = i + 1
 	a.message = i18n.TArgs("status.hunkPosition", i+1, n)
+	diff.Refresh()
+	a.sync()
 }
 
 // focusHunk 高亮差异块的全部行，让跳转位置一眼可见；光标只是一条细线，编辑器失焦时还不显示。
@@ -144,7 +149,7 @@ func focusHunk(diff *editor.DiffState, h editor.DiffHunk) {
 }
 
 // hunkCounter 显示当前位置：跳转后为"第几处 / 共几处"，未跳转时只显示总数，没有差异时不显示。
-func (a *workspaceState) hunkCounter(c *ui.Context, pal uiPalette) {
+func (a *workspaceState) hunkCounter() {
 	total := len(a.activeDiff().Hunks())
 	if total == 0 {
 		return
@@ -153,7 +158,7 @@ func (a *workspaceState) hunkCounter(c *ui.Context, pal uiPalette) {
 	if a.hunkFocus > 0 && a.hunkFocus <= total {
 		label = fmt.Sprintf("%d / %d", a.hunkFocus, total)
 	}
-	statusPill(c, label, pal.diffFg, pal.diffBg)
+	statusPill(label, palTokens.diffFg, palTokens.diffBg)
 }
 
 func (a *workspaceState) diffPrev() { a.navigateDiff(-1) }
@@ -198,311 +203,464 @@ func (a *workspaceState) swapInputs() {
 	if a.busy {
 		return
 	}
-	a.guard(func() { a.paths[0], a.paths[1] = a.paths[1], a.paths[0]; a.load() })
+	a.guard(func() {
+		a.paths[0], a.paths[1] = a.paths[1], a.paths[0]
+		a.sync()
+		a.load()
+	})
 }
 
-func (a *workspaceState) shellOptions() sidebar.ShellOptions {
-	return sidebar.ShellOptions{
-		Title:        "GoCompare",
-		Width:        1380,
-		Height:       880,
-		MinWidth:     900,
-		MinHeight:    600,
-		LeftWidth:    168,
-		LeftMinWidth: 144,
-		LeftMaxWidth: 260,
-		StateKey:     "gocompare.main",
-		Theme:        activeTheme,
-		Left: func(c *ui.Context) {
-			pal := paletteFor(c.Theme())
-			ui.Column(c).Fill().Background(pal.sidebarBg).Children(func() {
-				a.renderSidebar(c, pal, sidebar.HeaderHeight(c))
-			})
-		},
-		ContentTitle: func(c *ui.Context) {
-			pal := paletteFor(c.Theme())
-			ui.Row(c).Fill().AlignItems(ui.Center).Gap(8).Children(func() {
-				a.renderHeaderContents(c, pal)
-			})
-		},
-		Content: func(c *ui.Context) {
-			a.refreshComparison()
-			pal := paletteFor(c.Theme())
-			ui.Column(c).Fill().Padding(sidebar.HeaderHeight(c), 0, 0, 0).Background(pal.appBg).Children(func() {
-				ui.Box(c).FillWidth().Height(1).Background(pal.cardBorder)
-				a.renderWorkspaceMain(c, pal)
-			})
-			a.renderOverlaysAndShortcuts(c, pal)
-		},
+func (a *workspaceState) swapScratchSides() {
+	if a.busy {
+		return
 	}
+	a.ensureScratch()
+	leftBuf := a.scratchPanes[0].buffer
+	rightBuf := a.scratchPanes[1].buffer
+	lt := leftBuf.String()
+	rt := rightBuf.String()
+	a.scratchHistory.recordDualEdit(a.scratchPanes, func() {
+		leftBuf.Set(rt)
+		rightBuf.Set(lt)
+	})
+	a.refreshComparison()
+	a.message = i18n.T("status.swappedSides")
+	a.sync()
 }
 
-func (a *workspaceState) renderSidebar(c *ui.Context, pal uiPalette, topPad float32) {
-	ui.Column(c).Fill().Padding(topPad, 6, 10, 6).Gap(4).Children(func() {
-		ui.Row(c).Padding(4, 6).Gap(8).Margin(0, 0, 6).AlignItems(ui.Center).Children(func() {
+func sidebarActionRow(label string, icon *ui.SVG, active, disabled bool, trailing func(), onClick func()) ui.Element {
+	btn := ui.Button("").Label(label).Disabled(disabled).Style(
+		s.Width(s.Fill), s.Padding(5, 8), s.Gap(7), s.Radius(6),
+		s.Align(s.Center), s.Justify(s.Start), s.BorderWidth(0),
+		s.Background(s.Transparent),
+		s.Hover(s.Background(s.Palette.SurfaceHover)),
+		s.Disabled(s.Opacity(0.45)),
+	).OnClick(onClick)
+	if active {
+		btn.Style(s.Background(palTokens.baseBg))
+	}
+	btn.Children(func() {
+		if icon != nil {
+			ic := ui.Icon(icon).Style(s.Size(13, 13), s.Shrink(0), s.TextColor(palTokens.sidebarMuted))
+			if active {
+				ic.Style(s.TextColor(palTokens.baseAccent))
+			}
+		}
+		txt := ui.Text(label).Style(s.Grow(1), s.MinWidth(0), s.FontSize(11), s.SingleLine(true), s.TextColor(palTokens.sidebarText))
+		if active {
+			txt.Style(s.FontWeight(s.Bold), s.TextColor(palTokens.baseAccent))
+		}
+		if trailing != nil {
+			trailing()
+		}
+	})
+	return btn
+}
+
+func (a *workspaceState) renderSidebarBody() {
+	modeID := ui.NewSignal(fmt.Sprintf("%d", a.kind))
+	ui.Watch(a.kindSig.Get, func(k, _ int) {
+		modeID.Set(fmt.Sprintf("%d", k))
+	})
+	watchChanges(modeID, func(id string) {
+		var k int
+		if _, err := fmt.Sscanf(id, "%d", &k); err == nil && k != a.kind {
+			a.selectKind(k)
+			if a.kind != k {
+				modeID.Set(fmt.Sprintf("%d", a.kind))
+			}
+		}
+	})
+
+	ui.Column().Style(s.Grow(1), s.Width(s.Fill), s.Padding(4, 6, 10, 6), s.Gap(4)).Children(func() {
+		// 品牌标识区
+		ui.Row().Style(s.Padding(4, 6), s.Gap(8), s.Margin(0, 0, 4, 0), s.Align(s.Center)).Children(func() {
 			if icon := a.appIcon(); icon != nil {
-				ui.Box(c).Size(26, 26).Center().Radius(6).Background(pal.cardBg).Shadow(0, 1, 2, 0, ui.RGBA(0, 0, 0, 0.08)).Children(func() {
-					ui.Image(c, icon).Size(20, 20).Label(i18n.T("a11y.appIcon"))
+				ui.Box().Style(
+					s.Size(26, 26), styleCenter, s.Radius(6),
+					s.Background(palTokens.cardBg),
+					s.Shadow(s.BoxShadow{X: 0, Y: 1, Blur: 2, Color: s.RGBA(0, 0, 0, 0.08)}),
+				).Children(func() {
+					ui.Image(icon).Label(i18n.T("a11y.appIcon")).Style(s.Size(20, 20))
 				})
 			}
-			ui.Column(c).Gap(1).Children(func() {
-				components.Text(c, "GoCompare").FontSize(14).Bold().TextColor(pal.sidebarText).SingleLine()
-				components.Text(c, "Diff Workbench").FontSize(9).TextColor(pal.sidebarMuted).SingleLine()
+			ui.Column().Style(s.Gap(1)).Children(func() {
+				ui.Text("GoCompare").Style(s.FontSize(14), s.FontWeight(s.Bold), s.TextColor(palTokens.sidebarText), s.SingleLine(true))
+				ui.Text("Diff Workbench").Style(s.FontSize(9), s.TextColor(palTokens.sidebarMuted), s.SingleLine(true))
 			})
 		})
 
-		components.Sidebar(c).Padding(0, 2, 0, 2).Gap(6).Grow(1).Children(func() {
-			components.SidebarSection(c, i18n.T("nav.modes"), func() {
-				for _, m := range modes {
-					m := m
-					label := i18n.T(m.msgKey)
-					item := components.SidebarItem(c, label, m.icon, a.kind == m.kind)
-					item.Padding(5, 8).Gap(7).FontSize(12)
-					if item.Clicked() {
-						a.selectKind(m.kind)
+		// 比较模式导航（使用 MyGo 1.0 原生 Sidebar 树形键盘导航组件）
+		ui.Dynamic(func() {
+			_ = a.langSig.Get()
+			ui.Sidebar(modeID, func() {
+				ui.SidebarSection(i18n.T("nav.modes"), nil, func() {
+					for _, m := range modes {
+						ui.SidebarItem(fmt.Sprintf("%d", m.kind), m.icon, i18n.T(m.msgKey)).
+							Style(s.FontSize(12), s.Padding(5, 8))
 					}
-				}
-			})
-
-			ui.Box(c).Grow(1)
-			ui.Box(c).Height(1).FillWidth().Margin(4, 4).Background(pal.sidebarBorder)
-
-			components.SidebarSection(c, i18n.T("nav.session"), func() {
-				openItem := components.SidebarItem(c, i18n.T("nav.openSession"), iconFolderOpen, false).
-					Padding(5, 8).Gap(7).FontSize(11).Disabled(a.busy)
-				if openItem.Clicked() {
-					a.sessionDialog(false)
-				}
-
-				saveItem := components.SidebarItem(c, i18n.T("nav.saveSession"), iconSave, false).
-					Padding(5, 8).Gap(7).FontSize(11).Disabled(a.busy || !a.canSaveSession())
-				if saveItem.Clicked() {
-					a.sessionDialog(true)
-				}
-
-				prefShortcut := "⌘,"
-				if runtime.GOOS != "darwin" {
-					prefShortcut = "Ctrl+,"
-				}
-				settingsItem := components.SidebarItemWithSlots(c, i18n.T("nav.settings"), a.settingsOpen,
-					func(c *ui.Context, size float32) {
-						components.Icon(c, iconSliders).Size(size, size).TextColor(c.Theme().Accent)
-					},
-					func(c *ui.Context, _ float32) {
-						components.Text(c, prefShortcut).FontSize(10).TextColor(pal.sidebarMuted).SingleLine()
-					},
-				).Padding(5, 8).Gap(7).FontSize(11).Tooltip(i18n.T("nav.settings") + " (" + prefShortcut + ")")
-				if settingsItem.Clicked() {
-					a.settingsOpen = true
-				}
-
-				aboutItem := components.SidebarItem(c, i18n.T("nav.about"), iconInfo, a.aboutOpen).
-					Padding(5, 8).Gap(7).FontSize(11)
-				if aboutItem.Clicked() {
-					a.aboutOpen = true
-				}
-			})
+				})
+			}).Style(s.Width(s.Fill), s.Padding(0))
 		})
-	})
-}
 
-func (a *workspaceState) renderHeaderContents(c *ui.Context, pal uiPalette) {
-	title := modeTitle(a.kind)
-	ui.Row(c).Size(24, 24).Center().Radius(6).Background(pal.baseBg).Children(func() {
-		components.Icon(c, modeIcon(a.kind)).Size(13, 13).TextColor(pal.baseAccent)
-	})
-	components.Text(c, title).FontSize(15).Bold().SingleLine()
-	a.renderHeaderBadge(c, pal)
-	ui.Box(c).Grow(1)
+		ui.Box().Style(s.Grow(1))
+		ui.Box().Style(styleDividerH, s.Margin(4, 4))
 
-	if a.kind == kindFile && a.panes[0] != nil && a.directoryRoots[0] != "" {
-		backBtn := toolbarBtn(c.Key("btn-back-folder"), i18n.T("action.backToFolder"), iconFolderOpen, components.ButtonSecondary, a.busy)
-		backBtn.OnClick(func() {
-			a.guard(func() {
-				if a.restoreModeSession(1) {
-					a.kind = kindDirectory
-				} else {
-					a.paths = a.directoryRoots
-					a.kind = kindDirectory
-					a.load()
-				}
-			})
-		})
-	}
-	if a.busy || a.compareRunning {
-		components.Spinner(c, components.SpinnerSpokes).Size(14, 14)
-		cancelBtn := dangerBtn(c.Key("btn-cancel-task"), i18n.T("action.cancelTask"), nil, pal, false)
-		cancelBtn.OnClick(func() {
-			a.stopComparison()
-			a.compareErr = context.Canceled
-			if a.cancel != nil {
-				a.cancel()
+		// 会话、快捷命令、设置、更新与关于
+		ui.Dynamic(func() {
+			_ = a.rev.Get()
+			modKey := "⌘"
+			if runtime.GOOS != "darwin" {
+				modKey = "Ctrl+"
 			}
+			ui.Column().Style(s.Width(s.Fill), s.Gap(2)).Children(func() {
+				ui.Text(i18n.T("nav.session")).Style(
+					s.FontSize(10), s.FontWeight(s.Bold), s.TextColor(palTokens.sidebarMuted),
+					s.Padding(2, 8), s.SingleLine(true),
+				)
+				sidebarActionRow(i18n.T("nav.openSession"), iconFolderOpen, false, a.busy, nil, func() {
+					a.sessionDialog(false)
+				})
+				sidebarActionRow(i18n.T("nav.saveSession"), iconSave, false, a.busy || !a.canSaveSession(), nil, func() {
+					a.sessionDialog(true)
+				})
+				sidebarActionRow(i18n.T("nav.commandPalette"), iconCommand, false, false, func() {
+					ui.Text(modKey+"K").Style(s.FontSize(10), s.TextColor(palTokens.sidebarMuted), s.SingleLine(true))
+				}, func() {
+					a.cmdPalette.Open.Set(true)
+				}).Tooltip(i18n.T("nav.commandPalette") + " (" + modKey + "K)")
+				sidebarActionRow(i18n.T("nav.settings"), iconSliders, a.settingsOpen, false, func() {
+					ui.Text(modKey+",").Style(s.FontSize(10), s.TextColor(palTokens.sidebarMuted), s.SingleLine(true))
+				}, func() {
+					a.settingsOpen = true
+					a.sync()
+				}).Tooltip(i18n.T("nav.settings") + " (" + modKey + ",)")
+				sidebarActionRow(i18n.T("nav.checkUpdate"), iconUpdateDownload, a.updateOpen, false, func() {
+					if a.hasUnseenUpdateBadge() {
+						statusPill(a.updateLatestVer, palTokens.baseAccent, palTokens.baseBg)
+					}
+				}, func() {
+					a.openUpdateDialogAndCheck()
+				})
+				sidebarActionRow(i18n.T("nav.about"), iconInfo, a.aboutOpen, false, nil, func() {
+					a.aboutOpen = true
+					a.sync()
+				})
+			})
 		})
-	}
-	// 只有存在比较选项的模式才提供抽屉开关，避免打开一条空抽屉。
-	if a.hasOptions() {
-		variant := components.ButtonSecondary
-		if a.optionsOpen {
-			variant = components.ButtonToolbar
-		}
-		optBtn := toolbarBtn(c.Key("btn-toggle-options"), i18n.T("action.options"), iconSliders, variant, false)
-		if a.optionsOpen {
-			optBtn.Background(pal.baseBg).Border(1, pal.baseAccent.Alpha(0.35)).TextColor(pal.baseAccent)
-		}
-		optBtn.OnClick(func() { a.optionsOpen = !a.optionsOpen })
-	}
+	})
 }
 
-func (a *workspaceState) renderWorkspaceMain(c *ui.Context, pal uiPalette) {
-	t := c.Theme()
-	if a.kind != kindScratch {
-		// 双侧来源路径胶囊区（极简紧凑）
-		ui.Row(c.Key("path-capsules")).Padding(6, 14).Gap(8).Background(pal.subtleSurface).BorderWidth(0, 0, 1, 0).BorderColor(pal.cardBorder).Children(func() {
+func (a *workspaceState) renderHeaderContents() {
+	// 左侧模式图标与标题（带 MyGo 1.0 ContentTransition 图标切换动效）
+	ui.Row().Style(s.Size(24, 24), styleCenter, s.Radius(6), s.Background(palTokens.baseBg), s.Shrink(0)).Children(func() {
+		ui.Icon(func() *ui.SVG { return modeIcon(a.kindSig.Get()) }).
+			ContentTransition(ui.ContentTransition{}).
+			Style(s.Size(13, 13), s.TextColor(palTokens.baseAccent))
+	})
+	ui.Text(func() string {
+		_ = a.langSig.Get()
+		return modeTitle(a.kindSig.Get())
+	}).Style(s.FontSize(15), s.FontWeight(s.Bold), s.SingleLine(true), s.TextColor(palTokens.sidebarText))
+
+	// 右侧动态状态徽章与快捷操作
+	ui.Dynamic(func() {
+		_ = a.rev.Get()
+		a.renderHeaderBadge()
+		ui.Box().Style(s.Grow(1))
+
+		if a.kind == kindFile && a.panes[0] != nil && a.directoryRoots[0] != "" {
+			toolbarBtn(i18n.T("action.backToFolder"), iconFolderOpen, btnSecondary, a.busy).
+				OnClick(func() {
+					a.guard(func() {
+						if a.restoreModeSession(kindDirectory) {
+							a.kind = kindDirectory
+							a.sync()
+						} else {
+							a.paths = a.directoryRoots
+							a.kind = kindDirectory
+							a.sync()
+							a.load()
+						}
+					})
+				})
+		}
+
+		if a.busy || a.compareRunning {
+			ui.Spinner().Style(s.Size(14, 14))
+			dangerBtn(i18n.T("action.cancelTask"), nil, false).OnClick(func() {
+				a.stopComparison()
+				a.compareErr = context.Canceled
+				if a.cancel != nil {
+					a.cancel()
+				}
+				a.sync()
+			})
+		}
+
+		if a.hasUnseenUpdateBadge() {
+			compactBtn(i18n.TArgs("update.badgeAvailable", a.updateLatestVer), iconUpdateDownload, btnToolbar, false).
+				Tooltip(i18n.T("update.title")).
+				OnClick(func() {
+					a.updateOpen = true
+					a.sync()
+				})
+		}
+
+		modKey := "⌘"
+		if runtime.GOOS != "darwin" {
+			modKey = "Ctrl+"
+		}
+		compactBtn(modKey+"K", iconCommand, btnSecondary, false).
+			Tooltip(i18n.T("nav.commandPalette") + " (" + modKey + "K)").
+			OnClick(func() { a.cmdPalette.Open.Set(true) })
+
+		// 只有存在比较选项的模式才提供抽屉开关，避免打开一条空抽屉。
+		if a.hasOptions() {
+			variant := btnSecondary
+			if a.optionsOpen {
+				variant = btnToolbar
+			}
+			toolbarBtn(i18n.T("action.options"), iconSliders, variant, false).
+				OnClick(func() {
+					a.optionsOpen = !a.optionsOpen
+					a.sync()
+				})
+		}
+	})
+}
+
+func (a *workspaceState) renderWorkspaceMain() {
+	// 双侧来源路径胶囊区（使用 ui.Show 保留 TextInput 焦点，不随 rev 重建）
+	ui.Show(func() bool { return a.kindSig.Get() != kindScratch }, func() {
+		ui.Row().Style(
+			s.Width(s.Fill), s.Padding(6, 14), s.Gap(8),
+			s.Background(palTokens.subtleSurface),
+			s.BorderWidth(0, 0, 1, 0), s.BorderColor(palTokens.cardBorder),
+		).Children(func() {
 			for side := 0; side < 2; side++ {
 				side := side
-				sideLabels := []string{i18n.T("pane.leftPath"), i18n.T("pane.rightPath")}
-				sideRow := ui.Row(c.Key(side)).Grow(1).Basis(0).MinWidth(0).Height(34).Padding(0, 8).Gap(6).Radius(7).AlignItems(ui.Center)
-				if sideRow.FileDragOver() {
-					sideRow.Background(pal.baseBg).Border(1.5, pal.baseAccent)
-				} else {
-					sideRow.Background(pal.cardBg).Border(1, pal.cardBorder)
-				}
-				if dropped := sideRow.DroppedFiles(); len(dropped) > 0 {
-					a.handleDrop(side, dropped)
-				}
+				dragOver := ui.NewSignal(false)
+				sideRow := ui.Row().Style(
+					s.Grow(1), s.Basis(0), s.MinWidth(0), s.Height(34),
+					s.Padding(0, 8), s.Gap(6), s.Radius(7), s.Align(s.Center),
+					s.Dynamic(func() s.Attr {
+						if dragOver.Get() {
+							return s.Of(s.Background(palTokens.baseBg), borderAttr(1.5, palTokens.baseAccent))
+						}
+						return s.Of(s.Background(palTokens.cardBg), borderAttr(1, palTokens.cardBorder))
+					}),
+				).OnFileDragOver(func(over bool) {
+					dragOver.Set(over)
+				}).OnFileDrop(func(files []string) {
+					dragOver.Set(false)
+					a.handleDrop(side, files)
+				})
 				sideRow.Children(func() {
-					sideBadge(c, side, pal)
-					if remote.IsURL(a.paths[side]) {
-						statusPill(c, i18n.T("remote.badge"), pal.baseAccent, pal.baseBg)
-					}
-					components.TextBox(c.Key("input"), &a.paths[side], components.TextBoxOptions{}).
-						Grow(1).MinWidth(0).Padding(3, 6).
-						Background(ui.Transparent).Border(0, ui.Transparent).
+					sideBadge(side)
+					ui.Show(func() bool { return remote.IsURL(a.pathSigs[side].Get()) }, func() {
+						statusPill(i18n.T("remote.badge"), palTokens.baseAccent, palTokens.baseBg)
+					})
+					sideLabelKey := []string{"pane.leftPath", "pane.rightPath"}[side]
+					ui.TextInput(a.pathSigs[side]).
 						Placeholder(i18n.T("pane.pathPlaceholder")).
-						Label(sideLabels[side]).
-						Disabled(a.busy).
-						OnSubmit(func() { a.guard(a.load) })
-					compactBtn(c.Key("browse"), i18n.T("action.browse"), nil, components.ButtonSecondary, a.busy).
-						OnClick(func() { a.browse(side) })
-					// 所有双侧来源模式都支持远程来源：打开连接对话框选择，不必手输地址。
-					compactBtn(c.Key("remote"), i18n.T("remote.open"), iconRemote, components.ButtonSecondary, a.busy).
-						Tooltip(i18n.T("remote.openTooltip")).
-						OnClick(func() { a.openRemoteDialog(side) })
+						OnSubmit(func() { a.guard(a.load) }).
+						Label(func() string { _ = a.langSig.Get(); return i18n.T(sideLabelKey) }).
+						Disabled(func() bool { _ = a.rev.Get(); return a.busy }).
+						Style(s.Grow(1), s.MinWidth(0), s.Padding(3, 6), s.Background(s.Transparent), s.BorderWidth(0))
+					ui.Dynamic(func() {
+						_ = a.rev.Get()
+						compactBtn(i18n.T("action.browse"), nil, btnSecondary, a.busy).
+							OnClick(func() { a.browse(side) })
+						// 所有双侧来源模式都支持远程来源：打开连接对话框选择，不必手输地址。
+						compactBtn(i18n.T("remote.open"), iconRemote, btnSecondary, a.busy).
+							Tooltip(i18n.T("remote.openTooltip")).
+							OnClick(func() { a.openRemoteDialog(side) })
+					})
 				})
 			}
 		})
-		// 文本合并的基准与输出路径和左右来源同属输入，常驻显示，不受比较选项开关影响。
-		if a.kind == kindMerge {
-			ui.Row(c.Key("merge-capsules")).Padding(6, 14).Gap(8).Background(pal.subtleSurface).BorderWidth(0, 0, 1, 0).BorderColor(pal.cardBorder).Children(func() {
-				a.mergeInputsRow(c, pal)
-			})
-		}
-	}
+	})
+
+	// 文本合并的基准与输出路径和左右来源同属输入，常驻显示，不受比较选项开关影响。
+	ui.Show(func() bool { return a.kindSig.Get() == kindMerge }, func() {
+		ui.Row().Style(
+			s.Width(s.Fill), s.Padding(6, 14), s.Gap(8),
+			s.Background(palTokens.subtleSurface),
+			s.BorderWidth(0, 0, 1, 0), s.BorderColor(palTokens.cardBorder),
+		).Children(func() {
+			a.mergeInputsRow()
+		})
+	})
 
 	// 操作命令工具栏（文本比较与各模式完全对齐）
-	if a.kind == kindScratch {
-		a.scratchToolbar(c, pal)
-	} else {
-		a.actionToolbar(c, pal)
-	}
-
-	// 比较选项抽屉：位于操作命令工具栏正下方，只在存在比较选项的模式显示。
-	if a.optionsOpen && a.hasOptions() {
-		a.optionsView(c)
-	}
-	if a.err != "" {
-		ui.Row(c.Key("error-banner")).Padding(6, 16).Gap(8).AlignItems(ui.Center).Background(pal.dangerBg).BorderWidth(0, 0, 1, 0).BorderColor(pal.dangerFg.Alpha(0.2)).Children(func() {
-			components.Icon(c, iconAlert).Size(14, 14).TextColor(pal.dangerFg)
-			components.Text(c, i18n.T("dialog.error")).Bold().FontSize(11).TextColor(pal.dangerFg)
-			components.Text(c, a.err).Grow(1).MinWidth(0).FontSize(11).TextColor(pal.dangerFg)
-			compactBtn(c.Key("close-err"), i18n.T("action.closeAlert"), nil, components.ButtonSecondary, false).
-				OnClick(func() { a.err = "" })
-		})
-	}
-
-	// 按模式区分主视图的控件身份，切换模式时各模式的控件状态互不复用。
-	ui.Column(c.Key(fmt.Sprintf("view-%d", a.kind))).Grow(1).FillWidth().Children(func() {
-		switch {
-		case a.kind == kindScratch:
-			a.scratchView(c)
-		case a.kind == kindMerge:
-			a.mergeView(c)
-		case a.kind == kindPicture:
-			a.pictureView(c)
-		case a.kind == kindMedia:
-			a.mediaView(c)
-		case a.kind == kindVersion:
-			a.versionView(c)
-		case a.kind == kindTable:
-			a.tableView(c)
-		case a.kind == kindDirectory && a.directoryRows != nil:
-			a.directoryView(c)
-		case a.kind == kindFile && a.panes[0] != nil:
-			a.textView(c)
-		default:
-			a.modeEmptyView(c, pal, a.kind)
+	ui.Dynamic(func() {
+		_ = a.rev.Get()
+		if a.kind == kindScratch {
+			a.scratchToolbar()
+		} else {
+			a.actionToolbar()
 		}
 	})
 
-	message := a.message
-	if a.compareRunning {
-		message = i18n.T("status.diffRunning")
-	} else if a.compareErr != nil {
-		message = i18n.T("status.diffStopped")
+	// 比较选项抽屉：位于操作命令工具栏正下方，只在存在比较选项的模式显示。
+	optionsVisible := ui.NewMemo(func() bool {
+		_ = a.rev.Get()
+		return a.optionsOpen && a.hasOptions()
+	})
+	ui.Show(optionsVisible.Get, func() {
+		a.optionsView()
+	})
+
+	// 错误横幅
+	ui.Dynamic(func() {
+		_ = a.rev.Get()
+		if a.err == "" {
+			return
+		}
+		ui.Row().Style(
+			s.Width(s.Fill), s.Padding(6, 16), s.Gap(8), s.Align(s.Center),
+			s.Background(palTokens.dangerBg),
+			s.BorderWidth(0, 0, 1, 0), s.BorderColor(palTokens.dangerFg.Alpha(0.2)),
+		).Children(func() {
+			ui.Icon(iconAlert).Style(s.Size(14, 14), s.TextColor(palTokens.dangerFg), s.Shrink(0))
+			ui.Text(i18n.T("dialog.error")).Style(s.FontSize(11), s.FontWeight(s.Bold), s.TextColor(palTokens.dangerFg), s.Shrink(0))
+			ui.Text(a.err).Style(s.Grow(1), s.MinWidth(0), s.FontSize(11), s.TextColor(palTokens.dangerFg))
+			compactBtn(i18n.T("action.closeAlert"), nil, btnSecondary, false).
+				OnClick(func() { a.err = ""; a.sync() })
+		})
+	})
+
+	// 按模式与加载状态派生主视图键，确保正常编辑输入时不重建 DiffView 或模式容器。
+	type mainStage struct {
+		kind   int
+		loaded bool
 	}
-	if a.busy {
-		message = i18n.T("status.processing")
-	}
-	dotColor := pal.successFg
-	if a.busy || a.compareRunning {
-		dotColor = pal.diffFg
-	} else if a.err != "" || a.compareErr != nil {
-		dotColor = pal.dangerFg
-	}
-	ui.Row(c.Key("status-bar")).Height(26).Padding(0, 14).Gap(6).AlignItems(ui.Center).Background(pal.subtleSurface).BorderWidth(1, 0, 0, 0).BorderColor(pal.cardBorder).Children(func() {
-		ui.Box(c).Size(5, 5).Radius(999).Background(dotColor)
-		components.Text(c, message).Grow(1).MinWidth(0).FontSize(11).TextColor(t.TextMuted).SingleLine().Tooltip(message)
-		components.Text(c, i18n.T("status.saveShortcut")).FontSize(10).TextColor(t.TextMuted)
+	stage := ui.NewMemo(func() mainStage {
+		_ = a.rev.Get()
+		switch a.kind {
+		case kindScratch, kindMerge, kindPicture, kindMedia, kindVersion, kindTable:
+			return mainStage{kind: a.kind, loaded: true}
+		case kindDirectory:
+			return mainStage{kind: a.kind, loaded: a.directoryRows != nil}
+		default:
+			return mainStage{kind: a.kind, loaded: a.panes[0] != nil}
+		}
+	})
+
+	ui.Column().Style(s.Grow(1), s.Width(s.Fill), s.MinHeight(0)).Children(func() {
+		ui.Dynamic(func() {
+			st := stage.Get()
+			switch {
+			case st.kind == kindScratch:
+				a.scratchView()
+			case st.kind == kindMerge:
+				a.mergeView()
+			case st.kind == kindPicture:
+				a.pictureView()
+			case st.kind == kindMedia:
+				a.mediaView()
+			case st.kind == kindVersion:
+				a.versionView()
+			case st.kind == kindTable:
+				a.tableView()
+			case st.kind == kindDirectory && st.loaded:
+				a.directoryView()
+			case st.kind == kindFile && st.loaded:
+				a.textView()
+			default:
+				a.modeEmptyView(st.kind)
+			}
+		})
+	})
+
+	// 底部状态栏
+	ui.Dynamic(func() {
+		_ = a.rev.Get()
+		message := a.message
+		if a.compareRunning {
+			message = i18n.T("status.diffRunning")
+		} else if a.compareErr != nil {
+			message = i18n.T("status.diffStopped")
+		}
+		if a.busy {
+			message = i18n.T("status.processing")
+		}
+		dotColor := palTokens.successFg
+		if a.busy || a.compareRunning {
+			dotColor = palTokens.diffFg
+		} else if a.err != "" || a.compareErr != nil {
+			dotColor = palTokens.dangerFg
+		}
+		ui.Row().Style(
+			s.Width(s.Fill), s.Height(26), s.Padding(0, 14), s.Gap(6), s.Align(s.Center),
+			s.Background(palTokens.subtleSurface),
+			s.BorderWidth(1, 0, 0, 0), s.BorderColor(palTokens.cardBorder),
+		).Children(func() {
+			ui.Box().Style(s.Size(5, 5), s.Radius(999), s.Background(dotColor), s.Shrink(0))
+			ui.Text(message).Tooltip(message).Style(s.Grow(1), s.MinWidth(0), s.FontSize(11), s.TextColor(s.Palette.TextMuted), s.SingleLine(true))
+			ui.Text(i18n.T("status.saveShortcut")).Style(s.FontSize(10), s.TextColor(s.Palette.TextMuted), s.SingleLine(true))
+		})
 	})
 }
 
-func (a *workspaceState) renderOverlaysAndShortcuts(c *ui.Context, pal uiPalette) {
-	a.settingsModal(c, pal)
-	a.aboutModal(c, pal)
-	a.remoteDialogView(c, pal)
-	a.remoteDialogs(c, pal)
+func (a *workspaceState) renderOverlaysAndShortcuts() {
+	a.settingsModal()
+	a.aboutModal()
+	a.updateModal()
+	a.renderCommandPalette()
+	a.remoteDialogView()
+	a.remoteDialogs()
 
-	switch components.AlertDialog(c.Key("confirm-sync"), &a.confirmSync, components.AlertDialogOptions{
-		Title:        i18n.T("dialog.syncTitle"),
-		Message:      i18n.T("dialog.syncDesc"),
-		CancelLabel:  i18n.T("dialog.cancel"),
-		ConfirmLabel: i18n.T("dialog.execute"),
-	}) {
-	case components.DialogConfirmed:
-		a.executeSync()
-	}
+	ui.AlertDialog(
+		a.confirmSyncSig,
+		func() string { _ = a.langSig.Get(); return i18n.T("dialog.syncTitle") },
+		func() string { _ = a.langSig.Get(); return i18n.T("dialog.syncDesc") },
+		ui.AlertButton{Label: i18n.T("dialog.cancel")},
+		ui.AlertButton{
+			Label: i18n.T("dialog.execute"),
+			OnClick: func() {
+				a.confirmSync = false
+				a.executeSync()
+			},
+		},
+	)
 
-	switch components.AlertDialog(c.Key("confirm-discard"), &a.confirm, components.AlertDialogOptions{
-		Title:        i18n.T("dialog.discardTitle"),
-		Message:      i18n.T("dialog.discardDesc"),
-		CancelLabel:  i18n.T("dialog.cancel"),
-		ConfirmLabel: i18n.T("dialog.discard"),
-	}) {
-	case components.DialogConfirmed:
-		fn := a.pending
-		a.pending = nil
-		if fn != nil {
-			fn()
-		}
-	case components.DialogCancelled:
-		a.pending = nil
-	}
+	ui.AlertDialog(
+		a.confirmSig,
+		func() string { _ = a.langSig.Get(); return i18n.T("dialog.discardTitle") },
+		func() string { _ = a.langSig.Get(); return i18n.T("dialog.discardDesc") },
+		ui.AlertButton{
+			Label: i18n.T("dialog.cancel"),
+			OnClick: func() {
+				a.pending = nil
+				a.confirm = false
+				a.sync()
+			},
+		},
+		ui.AlertButton{
+			Label:       i18n.T("dialog.discard"),
+			Destructive: true,
+			OnClick: func() {
+				fn := a.pending
+				a.pending = nil
+				a.confirm = false
+				a.sync()
+				if fn != nil {
+					fn()
+				}
+			},
+		},
+	)
 
-	c.OnShortcut(ui.Cmd, ui.KeyComma, func() {
-		a.settingsOpen = !a.settingsOpen
+	ui.Shortcut(ui.Cmd, ui.KeyK, func() {
+		a.cmdPalette.Open.Set(!a.cmdPalette.Open.Peek())
 	})
-	c.OnShortcut(ui.Cmd, ui.KeyS, func() {
+	ui.Shortcut(ui.Cmd, ui.KeyComma, func() {
+		a.settingsOpen = !a.settingsOpen
+		a.sync()
+	})
+	ui.Shortcut(ui.Cmd, ui.KeyS, func() {
 		if a.kind == kindMerge && a.mergeBuffer != nil && a.mergeBuffer.Modified() {
 			a.saveMerge()
 			return
@@ -518,96 +676,109 @@ func (a *workspaceState) renderOverlaysAndShortcuts(c *ui.Context, pal uiPalette
 			a.save(side)
 		}
 	})
-	c.OnShortcut(ui.Cmd, ui.KeyZ, func() {
+	ui.Shortcut(ui.Cmd, ui.KeyZ, func() {
 		if a.kind == kindFile || a.kind == kindScratch {
 			a.undo()
 		}
 	})
-	c.OnShortcut(ui.Cmd|ui.Shift, ui.KeyZ, func() {
+	ui.Shortcut(ui.Cmd|ui.Shift, ui.KeyZ, func() {
 		if a.kind == kindFile || a.kind == kindScratch {
 			a.redo()
 		}
 	})
 }
 
-func (a *workspaceState) view(c *ui.Context) {
-	t := applyOnevraTheme(c)
-	a.refreshComparison()
-	pal := paletteFor(t)
+// view 是供无头 ui.Tester 与测试使用的完整工作区视图。
+func (a *workspaceState) view() {
+	if !a.ready {
+		a.refreshComparison()
+	}
+	a.ensureSignals()
+	c := ui.Current()
+	a.bindThemeEffect(c)
 
-	ui.Row(c).Fill().Background(pal.appBg).Children(func() {
-		// 左侧侧边栏（Onevra Sidebar 导航组件）
-		ui.Column(c).Width(160).FillHeight().Background(pal.sidebarBg).BorderWidth(0, 1, 0, 0).BorderColor(pal.sidebarBorder).Children(func() {
-			a.renderSidebar(c, pal, 10)
+	ui.Row().Style(styleFill, s.Background(palTokens.appBg)).Children(func() {
+		// 左侧侧边栏
+		ui.Column().Style(
+			s.Width(172), s.Height(s.Fill), s.Padding(8, 0, 0, 0),
+			s.Background(palTokens.sidebarBg),
+			s.BorderWidth(0, 1, 0, 0), s.BorderColor(palTokens.sidebarBorder),
+		).Children(func() {
+			a.renderSidebarBody()
 		})
 
 		// 右侧主工作区
-		ui.Column(c).Grow(1).MinWidth(0).FillHeight().Children(func() {
-			ui.Row(c.Key("header-bar")).Height(44).Padding(0, 16).Gap(8).AlignItems(ui.Center).Background(pal.headerBg).BorderWidth(0, 0, 1, 0).BorderColor(pal.cardBorder).Children(func() {
-				a.renderHeaderContents(c, pal)
+		ui.Column().Style(s.Grow(1), s.MinWidth(0), s.Height(s.Fill)).Children(func() {
+			ui.Row().Style(
+				s.Width(s.Fill), s.Height(44), s.Padding(0, 16), s.Gap(8), s.Align(s.Center),
+				s.Background(palTokens.headerBg),
+				s.BorderWidth(0, 0, 1, 0), s.BorderColor(palTokens.cardBorder),
+			).Children(func() {
+				a.renderHeaderContents()
 			})
-			a.renderWorkspaceMain(c, pal)
+			a.renderWorkspaceMain()
 		})
 	})
 
-	a.renderOverlaysAndShortcuts(c, pal)
+	a.renderOverlaysAndShortcuts()
+	a.renderToastViewport()
 }
 
-func (a *workspaceState) renderToolbarMeta(c *ui.Context, pal uiPalette) {
+func (a *workspaceState) renderToolbarMeta() {
 	switch a.kind {
 	case kindDirectory:
-		statusPill(c, i18n.T("meta.dir"), pal.sameFg, pal.sameBg)
+		statusPill(i18n.T("meta.dir"), palTokens.sameFg, palTokens.sameBg)
 		if strings.TrimSpace(a.dirFilter) != "" {
-			statusPill(c, i18n.TArgs("dir.filterPill", a.dirFilter), pal.baseAccent, pal.baseBg)
+			statusPill(i18n.TArgs("dir.filterPill", a.dirFilter), palTokens.baseAccent, palTokens.baseBg)
 		}
 		if a.compareMode {
-			statusPill(c, i18n.T("meta.permission"), pal.baseAccent, pal.baseBg)
+			statusPill(i18n.T("meta.permission"), palTokens.baseAccent, palTokens.baseBg)
 		}
 		if a.compareTime {
-			statusPill(c, i18n.T("meta.time"), pal.baseAccent, pal.baseBg)
+			statusPill(i18n.T("meta.time"), palTokens.baseAccent, palTokens.baseBg)
 		}
 	case kindMerge:
 		if strings.TrimSpace(a.mergeBase) != "" {
-			statusPill(c, i18n.T("meta.merge3"), pal.baseAccent, pal.baseBg)
+			statusPill(i18n.T("meta.merge3"), palTokens.baseAccent, palTokens.baseBg)
 		} else {
-			statusPill(c, i18n.T("meta.merge2"), pal.sameFg, pal.sameBg)
+			statusPill(i18n.T("meta.merge2"), palTokens.sameFg, palTokens.sameBg)
 		}
 	case kindPicture:
-		statusPill(c, i18n.T("meta.picture"), pal.sameFg, pal.sameBg)
+		statusPill(i18n.T("meta.picture"), palTokens.sameFg, palTokens.sameBg)
 	case kindMedia:
-		statusPill(c, i18n.T("meta.media"), pal.sameFg, pal.sameBg)
+		statusPill(i18n.T("meta.media"), palTokens.sameFg, palTokens.sameBg)
 	case kindVersion:
-		statusPill(c, i18n.T("meta.version"), pal.sameFg, pal.sameBg)
+		statusPill(i18n.T("meta.version"), palTokens.sameFg, palTokens.sameBg)
 	}
 }
 
-func (a *workspaceState) renderHeaderBadge(c *ui.Context, pal uiPalette) {
+func (a *workspaceState) renderHeaderBadge() {
 	switch {
 	case a.kind == kindScratch:
 		diff := a.activeDiff()
 		if diff.ComparisonReady() {
 			n := len(diff.Hunks())
 			if n == 0 {
-				statusPill(c, i18n.T("badge.same"), pal.successFg, pal.successBg)
+				statusPill(i18n.T("badge.same"), palTokens.successFg, palTokens.successBg)
 			} else {
-				statusPill(c, i18n.TArgs("badge.diffCount", n), pal.diffFg, pal.diffBg)
+				statusPill(i18n.TArgs("badge.diffCount", n), palTokens.diffFg, palTokens.diffBg)
 			}
 		}
 	case a.kind == kindFile && a.panes[0] != nil && a.activeDiff().ComparisonReady():
 		n := len(a.activeDiff().Hunks())
 		if n == 0 {
-			statusPill(c, i18n.T("badge.same"), pal.successFg, pal.successBg)
+			statusPill(i18n.T("badge.same"), palTokens.successFg, palTokens.successBg)
 		} else {
-			statusPill(c, i18n.TArgs("badge.diffCount", n), pal.diffFg, pal.diffBg)
+			statusPill(i18n.TArgs("badge.diffCount", n), palTokens.diffFg, palTokens.diffBg)
 		}
 	case a.kind == kindDirectory && a.directoryRows != nil:
-		statusPill(c, i18n.TArgs("badge.itemCount", len(a.directoryRows)), pal.baseAccent, pal.baseBg)
+		statusPill(i18n.TArgs("badge.itemCount", len(a.directoryRows)), palTokens.baseAccent, palTokens.baseBg)
 	case a.kind == kindMerge && a.mergeResult != nil:
 		n := a.mergeResult.ConflictCount()
 		if n == 0 {
-			statusPill(c, i18n.T("badge.noConflict"), pal.successFg, pal.successBg)
+			statusPill(i18n.T("badge.noConflict"), palTokens.successFg, palTokens.successBg)
 		} else {
-			statusPill(c, i18n.TArgs("badge.conflictCount", n), pal.dangerFg, pal.dangerBg)
+			statusPill(i18n.TArgs("badge.conflictCount", n), palTokens.dangerFg, palTokens.dangerBg)
 		}
 	}
 }
@@ -687,15 +858,16 @@ func (a *workspaceState) resetCurrentMode() {
 		a.scratchPanes = [2]*pane{}
 		a.ensureScratch()
 		a.refreshComparison()
+		a.syncDiffOptions()
 	}
 	if a.modeSessions != nil {
 		delete(a.modeSessions, a.kind)
 	}
 	a.message = i18n.T("status.resetDone")
+	a.sync()
 }
 
-func (a *workspaceState) modeEmptyView(c *ui.Context, pal uiPalette, kind int) {
-	t := c.Theme()
+func (a *workspaceState) modeEmptyView(kind int) {
 	icon := modeIcon(kind)
 	introPrefixes := map[int]string{
 		kindDirectory: "dir",
@@ -714,117 +886,132 @@ func (a *workspaceState) modeEmptyView(c *ui.Context, pal uiPalette, kind int) {
 	f2TKey, f2DKey := "intro."+prefix+"Feat2Title", "intro."+prefix+"Feat2Desc"
 	f3TKey, f3DKey := "intro."+prefix+"Feat3Title", "intro."+prefix+"Feat3Desc"
 
-	emptyCol := ui.Column(c.Key("empty-col")).Grow(1).FillWidth().Center().Padding(24)
-	isDrag := emptyCol.FileDragOver()
-	if isDrag {
-		emptyCol.Background(pal.baseBg.Alpha(0.2))
-	}
-	if dropped := emptyCol.DroppedFiles(); len(dropped) > 0 {
-		a.handleDrop(-1, dropped)
-	}
+	dragOver := ui.NewSignal(false)
+	emptyCol := ui.Column().Style(
+		s.Grow(1), s.Width(s.Fill), styleCenter, s.Padding(24),
+		s.Dynamic(func() s.Attr {
+			if dragOver.Get() {
+				return s.Background(palTokens.baseBg.Alpha(0.25))
+			}
+			return s.Attr{}
+		}),
+	).OnFileDragOver(func(over bool) {
+		dragOver.Set(over)
+	}).OnFileDrop(func(files []string) {
+		dragOver.Set(false)
+		a.handleDrop(-1, files)
+	})
+
 	emptyCol.Children(func() {
-		card := ui.Column(c).MaxWidth(620).Padding(24, 28).Gap(10).Radius(12)
-		if isDrag {
-			card.Background(pal.cardBg).Border(2, pal.baseAccent).Shadow(0, 4, 16, 0, pal.baseAccent.Alpha(0.2))
-		} else {
-			card.Background(pal.cardBg).Border(1, pal.cardBorder).Shadow(0, 2, 8, 0, ui.RGBA(0, 0, 0, 0.04))
-		}
-		card.Center().Children(func() {
-			ui.Row(c).Size(36, 36).Center().Radius(10).Background(pal.baseBg).Border(1, pal.baseAccent.Alpha(0.2)).Children(func() {
-				ui.Icon(c, icon).Size(18, 18).TextColor(pal.baseAccent)
-			})
-			statusPill(c, i18n.T(tagKey), pal.baseAccent, pal.baseBg)
-			ui.Text(c, i18n.T(titleKey)).FontSize(20).Bold()
-			ui.Text(c, i18n.T(descKey)).FontSize(12).TextColor(t.TextMuted)
+		ui.Dynamic(func() {
+			_ = a.langSig.Get()
+			card := ui.Column().Style(
+				s.MaxWidth(620), s.Padding(24, 28), s.Gap(10), s.Radius(12), styleCenter,
+				s.Background(palTokens.cardBg),
+				s.Dynamic(func() s.Attr {
+					if dragOver.Get() {
+						return s.Of(borderAttr(2, palTokens.baseAccent), s.Shadow(s.BoxShadow{X: 0, Y: 4, Blur: 16, Color: palTokens.baseAccent.Alpha(0.2)}))
+					}
+					return s.Of(borderAttr(1, palTokens.cardBorder), s.Shadow(s.BoxShadow{X: 0, Y: 2, Blur: 8, Color: s.RGBA(0, 0, 0, 0.04)}))
+				}),
+			)
+			card.Children(func() {
+				ui.Row().Style(
+					s.Size(36, 36), styleCenter, s.Radius(10),
+					s.Background(palTokens.baseBg), borderAttr(1, palTokens.baseAccent.Alpha(0.2)),
+				).Children(func() {
+					ui.Icon(icon).Style(s.Size(18, 18), s.TextColor(palTokens.baseAccent))
+				})
+				statusPill(i18n.T(tagKey), palTokens.baseAccent, palTokens.baseBg)
+				ui.Text(i18n.T(titleKey)).Style(s.FontSize(20), s.FontWeight(s.Bold), s.TextColor(palTokens.sidebarText))
+				ui.Text(i18n.T(descKey)).Style(s.FontSize(12), s.TextColor(s.Palette.TextMuted))
 
-			ui.Row(c).Margin(2, 0, 0).Gap(6).Center().Children(func() {
-				ui.Icon(c, iconDrop).Size(13, 13).TextColor(pal.baseAccent)
-				ui.Text(c, i18n.T("pane.dropPrompt")).FontSize(11).TextColor(pal.baseAccent)
-			})
+				ui.Row().Style(s.Margin(2, 0, 0, 0), s.Gap(6), styleCenter).Children(func() {
+					ui.Icon(iconDrop).Style(s.Size(13, 13), s.TextColor(palTokens.baseAccent))
+					ui.Text(i18n.T("pane.dropPrompt")).Style(s.FontSize(11), s.TextColor(palTokens.baseAccent))
+				})
 
-			ui.Row(c).FillWidth().Gap(8).Margin(8, 0, 0).Children(func() {
-				feats := []struct{ t, d string }{
-					{i18n.T(f1TKey), i18n.T(f1DKey)},
-					{i18n.T(f2TKey), i18n.T(f2DKey)},
-					{i18n.T(f3TKey), i18n.T(f3DKey)},
-				}
-				for _, f := range feats {
-					box := ui.Column(c).Grow(1).Basis(0).Padding(10, 12).Gap(4).Radius(8).Background(pal.subtleSurface).Border(1, pal.cardBorder)
-					box.Children(func() {
-						ui.Text(c, f.t).FontSize(11).Bold().TextColor(pal.sidebarText).SingleLine()
-						ui.Text(c, f.d).FontSize(10).TextColor(t.TextMuted)
+				ui.Row().Style(s.Width(s.Fill), s.Gap(8), s.Margin(8, 0, 0, 0)).Children(func() {
+					feats := []struct{ t, d string }{
+						{i18n.T(f1TKey), i18n.T(f1DKey)},
+						{i18n.T(f2TKey), i18n.T(f2DKey)},
+						{i18n.T(f3TKey), i18n.T(f3DKey)},
+					}
+					for _, f := range feats {
+						ui.Column().Style(
+							s.Grow(1), s.Basis(0), s.Padding(10, 12), s.Gap(4), styleSubtleCard,
+						).Children(func() {
+							ui.Text(f.t).Style(s.FontSize(11), s.FontWeight(s.Bold), s.TextColor(palTokens.sidebarText), s.SingleLine(true))
+							ui.Text(f.d).Style(s.FontSize(10), s.TextColor(s.Palette.TextMuted))
+						})
+					}
+				})
+
+				if kind == kindFile {
+					ui.Row().Style(s.Margin(6, 0, 0, 0), s.Gap(8), styleCenter).Children(func() {
+						ui.Text(i18n.T("intro.fileScratchHint")).Style(s.FontSize(11), s.TextColor(s.Palette.TextMuted))
+						compactBtn(i18n.T("intro.toScratch"), nil, btnToolbar, false).
+							OnClick(func() { a.selectKind(kindScratch) })
 					})
 				}
 			})
-
-			if kind == kindFile {
-				ui.Row(c).Margin(6, 0, 0).Gap(8).Center().Children(func() {
-					ui.Text(c, i18n.T("intro.fileScratchHint")).FontSize(11).TextColor(t.TextMuted)
-					scratchBtn := ui.Button(c, i18n.T("intro.toScratch")).Padding(3, 10).Radius(6).FontSize(11).Background(pal.baseBg).Border(1, pal.baseAccent.Alpha(0.2)).TextColor(pal.baseAccent)
-					scratchBtn.OnClick(func() { a.selectKind(kindScratch) })
-				})
-			}
 		})
 	})
 }
 
-func (a *workspaceState) actionToolbar(c *ui.Context, pal uiPalette) {
-	ui.Row(c.Key("act-toolbar-row")).Wrap().MinHeight(38).Padding(5, 14).Gap(6).AlignItems(ui.Center).Background(pal.headerBg).BorderWidth(0, 0, 1, 0).BorderColor(pal.cardBorder).Children(func() {
-		toolbarBtn(c.Key("act-compare"), i18n.T("action.compare"), iconCompare, components.ButtonPrimary, a.busy).
+func (a *workspaceState) actionToolbar() {
+	ui.Row().Style(styleToolbarRow).Children(func() {
+		toolbarBtn(i18n.T("action.compare"), iconCompare, btnPrimary, a.busy).
 			OnClick(func() { a.guard(a.load) })
 
-		toolbarBtn(c.Key("act-swap"), i18n.T("action.swap"), iconSwap, components.ButtonSecondary, a.busy).
+		toolbarBtn(i18n.T("action.swap"), iconSwap, btnSecondary, a.busy).
 			OnClick(a.swapInputs)
 
-		toolbarBtn(c.Key("act-reset"), i18n.T("action.reset"), iconReset, components.ButtonSecondary, a.busy || !a.canReset()).
+		toolbarBtn(i18n.T("action.reset"), iconReset, btnSecondary, a.busy || !a.canReset()).
 			OnClick(a.resetCurrentMode)
 
 		// 独立合并窗口按左右文本文件逐行合并，只在文件比较和文本合并提供，位置固定在重置之后。
 		if a.canOpenMerge() {
-			ui.Divider(c).Height(16).Margin(0, 2)
-			toolbarBtn(c.Key("act-open-merge"), i18n.T("action.openMerge"), iconExternal, components.ButtonSecondary, a.busy).
+			ui.Box().Style(styleDividerV)
+			toolbarBtn(i18n.T("action.openMerge"), iconExternal, btnSecondary, a.busy).
 				OnClick(a.openMergeWindow)
 		}
 
 		if a.kind == kindFile && a.panes[0] != nil {
-			ui.Divider(c).Height(16).Margin(0, 2)
+			ui.Box().Style(styleDividerV)
 			ready := a.activeDiff().ComparisonReady() && !a.busy && !a.compareRunning && a.compareErr == nil
-			a.renderDiffToolbarControls(c, pal, "act", ready, ready, ready)
+			a.renderDiffToolbarControls(ready, ready, ready)
 		} else {
-			ui.Box(c).Grow(1)
-			a.renderToolbarMeta(c, pal)
+			ui.Box().Style(s.Grow(1))
+			a.renderToolbarMeta()
 		}
 	})
 }
 
-func (a *workspaceState) renderDiffToolbarControls(c *ui.Context, pal uiPalette, prefix string, showCounter, navReady, applyReady bool) {
+func (a *workspaceState) renderDiffToolbarControls(showCounter, navReady, applyReady bool) {
 	if showCounter {
-		a.hunkCounter(c, pal)
+		a.hunkCounter()
 	}
-	prevKey, nextKey := prefix+"-prev", prefix+"-next"
-	if prefix == "act" {
-		prevKey, nextKey = "act-prev-diff", "act-next-diff"
-	}
-	toolbarBtn(c.Key(prevKey), i18n.T("action.prevDiff"), iconChevronUp, components.ButtonSecondary, !navReady).OnClick(a.diffPrev)
-	toolbarBtn(c.Key(nextKey), i18n.T("action.nextDiff"), iconChevronDown, components.ButtonSecondary, !navReady).OnClick(a.diffNext)
-	toolbarBtn(c.Key(prefix+"-apply-left"), i18n.T("action.applyLeft"), nil, components.ButtonSecondary, !applyReady || a.ignoreBlankLines).OnClick(func() { a.apply(0) })
-	toolbarBtn(c.Key(prefix+"-apply-right"), i18n.T("action.applyRight"), nil, components.ButtonSecondary, !applyReady || a.ignoreBlankLines).OnClick(func() { a.apply(1) })
-	a.renderToolbarUndoRedo(c, prefix)
-	toolbarBtn(c.Key(prefix+"-find"), i18n.T("action.find"), iconSearch, components.ButtonSecondary, false).OnClick(func() { a.activeDiff().Run(editor.Find) })
+	toolbarBtn(i18n.T("action.prevDiff"), iconChevronUp, btnSecondary, !navReady).OnClick(a.diffPrev)
+	toolbarBtn(i18n.T("action.nextDiff"), iconChevronDown, btnSecondary, !navReady).OnClick(a.diffNext)
+	toolbarBtn(i18n.T("action.applyLeft"), nil, btnSecondary, !applyReady || a.ignoreBlankLines).OnClick(func() { a.apply(0) })
+	toolbarBtn(i18n.T("action.applyRight"), nil, btnSecondary, !applyReady || a.ignoreBlankLines).OnClick(func() { a.apply(1) })
+	a.renderToolbarUndoRedo()
+	toolbarBtn(i18n.T("action.find"), iconSearch, btnSecondary, false).OnClick(func() { a.activeDiff().Run(editor.Find) })
 }
 
-func (a *workspaceState) scratchToolbar(c *ui.Context, pal uiPalette) {
+func (a *workspaceState) scratchToolbar() {
 	a.ensureScratch()
 	leftBuf := a.scratchPanes[0].buffer
 	rightBuf := a.scratchPanes[1].buffer
 	leftLen := leftBuf.Len()
 	rightLen := rightBuf.Len()
 
-	ui.Row(c.Key("scratch-toolbar-row")).Wrap().MinHeight(38).Padding(5, 14).Gap(6).AlignItems(ui.Center).Background(pal.cardBg).BorderWidth(0, 0, 1, 0).BorderColor(pal.cardBorder).Children(func() {
-		toolbarBtn(c.Key("scratch-reset"), i18n.T("action.reset"), iconReset, components.ButtonSecondary, a.busy || !a.canReset()).
+	ui.Row().Style(styleToolbarRow, s.Background(palTokens.cardBg)).Children(func() {
+		toolbarBtn(i18n.T("action.reset"), iconReset, btnSecondary, a.busy || !a.canReset()).
 			OnClick(a.resetCurrentMode)
 
-		toolbarBtn(c.Key("scratch-clear"), i18n.T("action.clear"), nil, components.ButtonSecondary, leftLen == 0 && rightLen == 0).
+		toolbarBtn(i18n.T("action.clear"), nil, btnSecondary, leftLen == 0 && rightLen == 0).
 			OnClick(func() {
 				a.scratchHistory.recordDualEdit(a.scratchPanes, func() {
 					leftBuf.Set("")
@@ -832,9 +1019,10 @@ func (a *workspaceState) scratchToolbar(c *ui.Context, pal uiPalette) {
 				})
 				a.refreshComparison()
 				a.message = i18n.T("status.clearedBoth")
+				a.sync()
 			})
 
-		toolbarBtn(c.Key("scratch-sample"), i18n.T("action.sample"), lucide.Sparkles(), components.ButtonSecondary, false).
+		toolbarBtn(i18n.T("action.sample"), iconSparkles, btnSecondary, false).
 			OnClick(func() {
 				const sampleLeft = "package main\n\nimport \"fmt\"\n\nfunc main() {\n\tfmt.Println(\"Hello, GoCompare!\")\n\titems := []string{\"apple\", \"banana\", \"cherry\"}\n\tfor i, item := range items {\n\t\tfmt.Printf(\"%d: %s\\n\", i, item)\n\t}\n}\n"
 				const sampleRight = "package main\n\nimport (\n\t\"fmt\"\n\t\"strings\"\n)\n\nfunc main() {\n\tfmt.Println(\"Hello, GoCompare v2!\")\n\titems := []string{\"apple\", \"blueberry\", \"cherry\", \"date\"}\n\tfor i, item := range items {\n\t\tfmt.Printf(\"[%d] %s\\n\", i+1, strings.ToUpper(item))\n\t}\n}\n"
@@ -847,27 +1035,20 @@ func (a *workspaceState) scratchToolbar(c *ui.Context, pal uiPalette) {
 				a.hunkFocus = 0
 				a.pendingFocusHunk = 0
 				a.recompute()
+				a.syncDiffOptions()
 				a.message = i18n.T("status.sampleLoaded")
+				a.sync()
 			})
 
-		toolbarBtn(c.Key("scratch-swap"), i18n.T("action.swap"), iconSwap, components.ButtonSecondary, a.busy).
-			OnClick(func() {
-				lt := leftBuf.String()
-				rt := rightBuf.String()
-				a.scratchHistory.recordDualEdit(a.scratchPanes, func() {
-					leftBuf.Set(rt)
-					rightBuf.Set(lt)
-				})
-				a.refreshComparison()
-				a.message = i18n.T("status.swappedSides")
-			})
+		toolbarBtn(i18n.T("action.swap"), iconSwap, btnSecondary, a.busy).
+			OnClick(a.swapScratchSides)
 
-		ui.Divider(c).Height(16).Margin(0, 2)
+		ui.Box().Style(styleDividerV)
 
 		diff := a.activeDiff()
 		ready := diff.ComparisonReady() && !a.busy && !a.compareRunning && a.compareErr == nil
 		hasHunks := ready && len(diff.Hunks()) > 0
-		a.renderDiffToolbarControls(c, pal, "scratch", hasHunks, hasHunks, ready)
+		a.renderDiffToolbarControls(hasHunks, hasHunks, ready)
 	})
 }
 
@@ -881,54 +1062,69 @@ func (a *workspaceState) canOpenMerge() bool {
 	return a.kind == kindFile || a.kind == kindMerge
 }
 
-func (a *workspaceState) optionsView(c *ui.Context) {
-	t := c.Theme()
-	pal := paletteFor(t)
-	ui.Column(c.Key("options-col")).Padding(6, 14).Gap(6).Background(pal.subtleSurface).BorderWidth(0, 0, 1, 0).BorderColor(pal.cardBorder).Children(func() {
-		ui.Row(c.Key("options-controls-row")).Gap(10).AlignItems(ui.Center).Wrap().Children(func() {
-			if a.kind == kindDirectory {
-				components.TextBox(c.Key("opt-dir-filter"), &a.dirFilter, components.TextBoxOptions{}).
-					Label(i18n.T("option.dirFilter")).
-					Placeholder(i18n.T("option.dirFilterPlaceholder")).
-					Grow(1).MinWidth(160).Padding(4, 8).
-					Disabled(a.busy)
-				components.Checkbox(c.Key("opt-dir-mode"), &a.compareMode, i18n.T("option.compareMode")).Disabled(a.busy)
-				components.Checkbox(c.Key("opt-dir-time"), &a.compareTime, i18n.T("option.compareTime")).Disabled(a.busy)
-				components.Checkbox(c.Key("opt-dir-links"), &a.followLinks, i18n.T("option.followLinks")).Disabled(a.busy)
-			}
-			if a.kind == kindFile || a.kind == kindScratch {
-				if a.kind == kindFile {
-					components.Tabs(c.Key("opt-file-mode"), &a.mode, components.TabsSegmented,
-						i18n.T("option.modeCompare"),
-						i18n.T("option.modeEditLeft"),
-						i18n.T("option.modeEditRight"),
-					)
+func (a *workspaceState) optionsView() {
+	ui.Column().Style(
+		s.Width(s.Fill), s.Padding(6, 14), s.Gap(6),
+		s.Background(palTokens.subtleSurface),
+		s.BorderWidth(0, 0, 1, 0), s.BorderColor(palTokens.cardBorder),
+	).Children(func() {
+		ui.Dynamic(func() {
+			k := a.kindSig.Get()
+			_ = a.langSig.Get()
+			ui.Row().Style(s.Width(s.Fill), s.Gap(10), s.Align(s.Center), s.Wrap(true)).Children(func() {
+				if k == kindDirectory {
+					ui.TextInput(a.dirFilterSig).
+						Placeholder(i18n.T("option.dirFilterPlaceholder")).
+						Label(i18n.T("option.dirFilter")).
+						Disabled(func() bool { _ = a.rev.Get(); return a.busy }).
+						Style(s.Grow(1), s.MinWidth(160), s.Padding(4, 8))
+					ui.Checkbox(a.compareModeSig, i18n.T("option.compareMode")).Disabled(func() bool { _ = a.rev.Get(); return a.busy })
+					ui.Checkbox(a.compareTimeSig, i18n.T("option.compareTime")).Disabled(func() bool { _ = a.rev.Get(); return a.busy })
+					ui.Checkbox(a.followLinksSig, i18n.T("option.followLinks")).Disabled(func() bool { _ = a.rev.Get(); return a.busy })
 				}
-				components.Checkbox(c.Key("opt-text-space"), &a.ignoreSpace, i18n.T("option.ignoreSpace")).OnChange(a.refreshComparison)
-				components.Checkbox(c.Key("opt-text-blank"), &a.ignoreBlankLines, i18n.T("option.ignoreBlankLines")).OnChange(func() { a.setIgnoreBlankLines(a.ignoreBlankLines) })
-				components.Checkbox(c.Key("opt-text-wrap"), &a.wrap, i18n.T("option.wrap"))
-				components.Checkbox(c.Key("opt-text-inline"), &a.inlineDiff, i18n.T("option.inlineDiff")).OnChange(func() { a.setInlineDiff(a.inlineDiff) })
-				compactBtn(c.Key("opt-text-recompute"), i18n.T("action.recompute"), iconSync, components.ButtonSecondary, a.kind == kindFile && a.panes[0] == nil).
-					OnClick(a.recompute)
-			}
-		})
-		if a.kind == kindFile && a.panes[0] != nil {
-			ui.Row(c.Key("opt-anchors-row")).Gap(6).AlignItems(ui.Center).Children(func() {
-				components.Icon(c, iconAnchor).Size(12, 12).TextColor(pal.baseAccent)
-				components.Text(c, i18n.T("option.anchors")).FontSize(11).Bold().TextColor(t.TextMuted)
-				compactBtn(c.Key("mark-left"), i18n.T("option.markLeft"), nil, components.ButtonSecondary, false).
-					OnClick(func() { a.markAnchorSide(editor.DiffOld) })
-				compactBtn(c.Key("mark-right"), i18n.T("option.markRight"), nil, components.ButtonSecondary, false).
-					OnClick(func() { a.markAnchorSide(editor.DiffNew) })
-				compactBtn(c.Key("align-here"), i18n.T("option.alignHere"), nil, components.ButtonSecondary, false).
-					OnClick(a.commitAnchor)
-				compactBtn(c.Key("clear-anchors"), i18n.T("option.clearAnchors"), nil, components.ButtonSecondary, false).
-					OnClick(a.releaseAnchors)
-				if len(a.anchors) > 0 {
-					statusPill(c, i18n.TArgs("option.anchorCount", len(a.anchors)), pal.baseAccent, pal.baseBg)
+				if k == kindFile || k == kindScratch {
+					if k == kindFile {
+						ui.Segmented(
+							a.modeSig,
+							i18n.T("option.modeCompare"),
+							i18n.T("option.modeEditLeft"),
+							i18n.T("option.modeEditRight"),
+						)
+					}
+					ui.Checkbox(a.ignoreSpaceSig, i18n.T("option.ignoreSpace"))
+					ui.Checkbox(a.ignoreBlankSig, i18n.T("option.ignoreBlankLines"))
+					ui.Checkbox(a.wrapSig, i18n.T("option.wrap"))
+					ui.Checkbox(a.inlineDiffSig, i18n.T("option.inlineDiff"))
+					ui.Checkbox(a.connectorsSig, i18n.T("option.connectors"))
+					ui.Dynamic(func() {
+						_ = a.rev.Get()
+						compactBtn(i18n.T("action.recompute"), iconSync, btnSecondary, a.kind == kindFile && a.panes[0] == nil).
+							OnClick(a.recompute)
+					})
 				}
 			})
-		}
+		})
+
+		ui.Dynamic(func() {
+			_ = a.rev.Get()
+			if a.kind == kindFile && a.panes[0] != nil {
+				ui.Row().Style(s.Width(s.Fill), s.Gap(6), s.Align(s.Center)).Children(func() {
+					ui.Icon(iconAnchor).Style(s.Size(12, 12), s.TextColor(palTokens.baseAccent))
+					ui.Text(i18n.T("option.anchors")).Style(s.FontSize(11), s.FontWeight(s.Bold), s.TextColor(s.Palette.TextMuted))
+					compactBtn(i18n.T("option.markLeft"), nil, btnSecondary, false).
+						OnClick(func() { a.markAnchorSide(editor.DiffOld) })
+					compactBtn(i18n.T("option.markRight"), nil, btnSecondary, false).
+						OnClick(func() { a.markAnchorSide(editor.DiffNew) })
+					compactBtn(i18n.T("option.alignHere"), nil, btnSecondary, false).
+						OnClick(a.commitAnchor)
+					compactBtn(i18n.T("option.clearAnchors"), nil, btnSecondary, false).
+						OnClick(a.releaseAnchors)
+					if len(a.anchors) > 0 {
+						statusPill(i18n.TArgs("option.anchorCount", len(a.anchors)), palTokens.baseAccent, palTokens.baseBg)
+					}
+				})
+			}
+		})
 	})
 }
 
@@ -938,460 +1134,644 @@ func (a *workspaceState) openExternalURL(url string) {
 	}
 	if err := mygo.Shell.OpenExternal(url); err != nil {
 		a.err = err.Error()
+		a.sync()
 	}
 }
 
-func (a *workspaceState) settingsModal(c *ui.Context, pal uiPalette) {
-	t := c.Theme()
+func (a *workspaceState) settingsModal() {
 	modKey := "⌘"
 	shiftKey := "⇧⌘"
 	if runtime.GOOS != "darwin" {
 		modKey = "Ctrl+"
 		shiftKey = "Ctrl+Shift+"
 	}
-	components.Dialog(c.Key("settings-dialog"), &a.settingsOpen, components.DialogOptions{
-		Label: i18n.T("settings.title"),
-	}, func(panel ui.Element) {
-		panel.Width(560).MaxWidth(560)
-		if panel.OverlayShortcut(ui.Cmd, ui.KeyComma) {
-			a.settingsOpen = false
-		}
-		ui.Row(c).FillWidth().AlignItems(ui.Center).Children(func() {
-			ui.Row(c).Gap(6).AlignItems(ui.Center).Children(func() {
-				components.Icon(c, iconSliders).Size(16, 16).TextColor(pal.baseAccent)
-				components.Text(c, i18n.T("settings.title")).FontSize(15).Bold()
-				statusPill(c, modKey+",", pal.sameFg, pal.sameBg)
-			})
-			ui.Box(c).Grow(1)
-			if components.IconButton(c, lucide.X(), "✕", components.IconButtonPlain).Clicked() {
+	ui.Dialog(a.settingsOpenSig, func(panel ui.Element) {
+		panel.Label(func() string { _ = a.langSig.Get(); return i18n.T("settings.title") }).
+			OverlayShortcut(ui.Cmd, ui.KeyComma, func() {
 				a.settingsOpen = false
-			}
-		})
+				a.sync()
+			}).
+			Style(s.Width(580), s.MaxWidth(580), s.Padding(18, 20), s.Gap(12), s.Radius(12))
 
-		ui.Box(c).Height(1).FillWidth().Background(pal.cardBorder)
+		ui.ScrollView().Style(s.Width(s.Fill), s.MaxHeight(680)).Children(func() {
+			ui.Column().Style(s.Width(s.Fill), s.Gap(12)).Children(func() {
+				ui.Dynamic(func() {
+					_ = a.langSig.Get()
+					ui.Row().Style(s.Width(s.Fill), s.Align(s.Center)).Children(func() {
+						ui.Row().Style(s.Gap(6), s.Align(s.Center)).Children(func() {
+							ui.Icon(iconSliders).Style(s.Size(16, 16), s.TextColor(palTokens.baseAccent))
+							ui.Text(i18n.T("settings.title")).Style(s.FontSize(15), s.FontWeight(s.Bold), s.TextColor(palTokens.sidebarText))
+							statusPill(modKey+",", palTokens.sameFg, palTokens.sameBg)
+						})
+						ui.Box().Style(s.Grow(1))
+						iconCloseBtn(i18n.T("settings.close"), func() {
+							a.settingsOpen = false
+							a.sync()
+						})
+					})
 
-		// 语言设置
-		ui.Column(c).FillWidth().Gap(5).Children(func() {
-			components.Text(c, i18n.T("settings.language")).FontSize(12).Bold().TextColor(pal.sidebarText)
-			components.Text(c, i18n.T("settings.languageHint")).FontSize(11).TextColor(t.TextMuted)
-			langTabs := components.Tabs(c.Key("settings-lang-tabs"), &a.settingsLang, components.TabsSegmented,
-				i18n.T("settings.langZhCN"),
-				i18n.T("settings.langZhTW"),
-				i18n.T("settings.langEn"),
-			)
-			if langTabs.List.Changed() {
-				a.applySettings(a.settingsLang, a.settingsTheme)
-			}
-		})
+					ui.Box().Style(styleDividerH)
 
-		// 日间/夜间/系统外观
-		ui.Column(c).FillWidth().Gap(5).Children(func() {
-			components.Text(c, i18n.T("settings.appearance")).FontSize(12).Bold().TextColor(pal.sidebarText)
-			components.Text(c, i18n.T("settings.themeHint")).FontSize(11).TextColor(t.TextMuted)
-			themeTabs := components.Tabs(c.Key("settings-theme-tabs"), &a.settingsTheme, components.TabsSegmented,
-				i18n.T("settings.themeLight"),
-				i18n.T("settings.themeDark"),
-				i18n.T("settings.themeSystem"),
-			)
-			if themeTabs.List.Changed() {
-				a.applySettings(a.settingsLang, a.settingsTheme)
-			}
-		})
+					// 语言设置
+					ui.Column().Style(s.Width(s.Fill), s.Gap(5)).Children(func() {
+						ui.Text(i18n.T("settings.language")).Style(s.FontSize(12), s.FontWeight(s.Bold), s.TextColor(palTokens.sidebarText))
+						ui.Text(i18n.T("settings.languageHint")).Style(s.FontSize(11), s.TextColor(s.Palette.TextMuted))
+						ui.Segmented(
+							a.langSig,
+							i18n.T("settings.langZhCN"),
+							i18n.T("settings.langZhTW"),
+							i18n.T("settings.langEn"),
+						)
+					})
 
-		// 主题配色方案
-		ui.Column(c).FillWidth().Gap(6).Children(func() {
-			ui.Row(c).Gap(6).AlignItems(ui.Center).Children(func() {
-				components.Icon(c, iconPalette).Size(13, 13).TextColor(pal.baseAccent)
-				components.Text(c, i18n.T("settings.palette")).FontSize(12).Bold().TextColor(pal.sidebarText)
-			})
-			components.Text(c, i18n.T("settings.paletteHint")).FontSize(11).TextColor(t.TextMuted)
-			paletteNames := []string{
-				i18n.T("settings.paletteClassic"),
-				i18n.T("settings.paletteEmerald"),
-				i18n.T("settings.paletteViolet"),
-				i18n.T("settings.paletteGraphite"),
-				i18n.T("settings.paletteAmber"),
-			}
-			ui.Row(c.Key("settings-palette-row")).FillWidth().Gap(6).Wrap().Children(func() {
-				for idx, pName := range paletteNames {
-					idx, pName := idx, pName
-					selected := a.settingsPalette == idx
-					dotColor := palettePreviewColor(idx)
-					bg := pal.subtleSurface
-					borderCol := pal.cardBorder
-					borderW := float32(1)
-					if selected {
-						bg = pal.baseBg
-						borderCol = pal.baseAccent
-						borderW = 1.5
-					}
-					btn := ui.ButtonBase(c.Key(fmt.Sprintf("palette-%d", idx))).
-						Label(pName).
-						Grow(1).Shrink(0).Padding(6, 8).Gap(5).Radius(7).
-						AlignItems(ui.Center).Justify(ui.Center).
-						Background(bg).Border(borderW, borderCol).
-						Cursor(ui.CursorPointer)
-					btn.Children(func() {
-						ui.Box(c).Size(10, 10).Radius(999).Background(dotColor).Shrink(0)
-						txt := components.Text(c, pName).FontSize(11).Shrink(0)
-						if selected {
-							txt.Bold().TextColor(pal.baseAccent)
-						} else {
-							txt.TextColor(pal.sidebarText)
+					// 日间/夜间/系统外观
+					ui.Column().Style(s.Width(s.Fill), s.Gap(5)).Children(func() {
+						ui.Text(i18n.T("settings.appearance")).Style(s.FontSize(12), s.FontWeight(s.Bold), s.TextColor(palTokens.sidebarText))
+						ui.Text(i18n.T("settings.themeHint")).Style(s.FontSize(11), s.TextColor(s.Palette.TextMuted))
+						ui.Segmented(
+							a.themeSig,
+							i18n.T("settings.themeLight"),
+							i18n.T("settings.themeDark"),
+							i18n.T("settings.themeSystem"),
+						)
+					})
+				})
+
+				// 主题配色方案
+				ui.Dynamic(func() {
+					_ = a.rev.Get()
+					ui.Column().Style(s.Width(s.Fill), s.Gap(6)).Children(func() {
+						ui.Row().Style(s.Gap(6), s.Align(s.Center)).Children(func() {
+							ui.Icon(iconPalette).Style(s.Size(13, 13), s.TextColor(palTokens.baseAccent))
+							ui.Text(i18n.T("settings.palette")).Style(s.FontSize(12), s.FontWeight(s.Bold), s.TextColor(palTokens.sidebarText))
+						})
+						ui.Text(i18n.T("settings.paletteHint")).Style(s.FontSize(11), s.TextColor(s.Palette.TextMuted))
+						paletteNames := []string{
+							i18n.T("settings.paletteClassic"),
+							i18n.T("settings.paletteEmerald"),
+							i18n.T("settings.paletteViolet"),
+							i18n.T("settings.paletteGraphite"),
+							i18n.T("settings.paletteAmber"),
 						}
+						ui.Row().Style(s.Width(s.Fill), s.Gap(6), s.Wrap(true)).Children(func() {
+							for idx, pName := range paletteNames {
+								idx, pName := idx, pName
+								selected := a.settingsPalette == idx
+								dotColor := palettePreviewColor(idx)
+								bg := palTokens.subtleSurface
+								borderCol := palTokens.cardBorder
+								borderW := float32(1)
+								if selected {
+									bg = palTokens.baseBg
+									borderCol = palTokens.baseAccent
+									borderW = 1.5
+								}
+								btn := ui.Button("").Label(pName).Style(
+									s.Grow(1), s.Shrink(0), s.Padding(6, 8), s.Gap(5), s.Radius(7),
+									styleCenter, s.Background(bg), borderAttr(borderW, borderCol),
+								).OnClick(func() {
+									a.applyPalette(idx)
+								})
+								btn.Children(func() {
+									ui.Box().Style(s.Size(10, 10), s.Radius(999), s.Background(dotColor), s.Shrink(0))
+									txt := ui.Text(pName).Style(s.FontSize(11), s.Shrink(0))
+									if selected {
+										txt.Style(s.FontWeight(s.Bold), s.TextColor(palTokens.baseAccent))
+									} else {
+										txt.Style(s.TextColor(palTokens.sidebarText))
+									}
+								})
+							}
+						})
 					})
-					if btn.Clicked() {
-						a.applyPalette(idx)
-					}
-				}
+				})
+
+				ui.Box().Style(styleDividerH)
+
+				// 快捷键一览
+				ui.Dynamic(func() {
+					_ = a.langSig.Get()
+					ui.Column().Style(s.Width(s.Fill), s.Gap(5)).Children(func() {
+						ui.Row().Style(s.Gap(6), s.Align(s.Center)).Children(func() {
+							ui.Icon(iconKeyboard).Style(s.Size(13, 13), s.TextColor(palTokens.baseAccent))
+							ui.Text(i18n.T("settings.shortcuts")).Style(s.FontSize(12), s.FontWeight(s.Bold), s.TextColor(palTokens.sidebarText))
+						})
+						shortcuts := [][2]string{
+							{i18n.T("settings.shortcutCommandPalette"), modKey + "K"},
+							{i18n.T("settings.shortcutPreferences"), modKey + ","},
+							{i18n.T("settings.shortcutSave"), modKey + "S"},
+							{i18n.T("settings.shortcutUndoRedo"), modKey + "Z / " + shiftKey + "Z"},
+							{i18n.T("settings.shortcutFind"), modKey + "F"},
+						}
+						ui.Row().Style(s.Width(s.Fill), s.Gap(6), s.Wrap(true)).Children(func() {
+							for _, sc := range shortcuts {
+								sc := sc
+								ui.Row().Style(
+									s.Grow(1), s.Basis(0), s.MinWidth(180), s.Padding(4, 8),
+									s.Align(s.Center), styleSubtleCard,
+								).Children(func() {
+									ui.Text(sc[0]).Style(s.Grow(1), s.FontSize(11), s.TextColor(s.Palette.TextMuted), s.SingleLine(true))
+									statusPill(sc[1], palTokens.sidebarText, palTokens.cardBg)
+								})
+							}
+						})
+					})
+				})
+
+				ui.Box().Style(styleDividerH)
+
+				// 软件更新（原生 Switch 开关 + 程序内更新对话框入口）
+				ui.Column().Style(s.Width(s.Fill), s.Gap(8)).Children(func() {
+					ui.Dynamic(func() {
+						_ = a.rev.Get()
+						ui.Row().Style(s.Width(s.Fill), s.Gap(8), s.Align(s.Center)).Children(func() {
+							ui.Text(i18n.T("settings.updateSection")).Style(s.FontSize(12), s.FontWeight(s.Bold), s.TextColor(palTokens.sidebarText))
+							ui.Text(i18n.TArgs("settings.currentVersion", brand.AppVersion())).Style(s.FontSize(11), s.TextColor(s.Palette.TextMuted))
+							ui.Box().Style(s.Grow(1))
+							if a.updateLatestVer != "" {
+								compactBtn(i18n.T("update.viewUpdate"), iconUpdateDownload, btnToolbar, false).
+									OnClick(func() {
+										a.settingsOpen = false
+										a.updateOpen = true
+										a.sync()
+									})
+							}
+							compactBtn(i18n.T("settings.checkUpdate"), iconSync, btnSecondary, a.updateChecking).
+								OnClick(func() {
+									a.checkForUpdates("")
+								})
+						})
+					})
+
+					ui.Dynamic(func() {
+						_ = a.langSig.Get()
+						ui.Column().Style(s.Width(s.Fill), s.Padding(8, 10), s.Gap(8), styleSubtleCard).Children(func() {
+							ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(8)).Children(func() {
+								ui.Column().Style(s.Grow(1), s.Gap(2)).Children(func() {
+									ui.Text(i18n.T("settings.autoCheckUpdate")).Style(s.FontSize(11), s.FontWeight(s.Bold), s.TextColor(palTokens.sidebarText))
+									ui.Text(i18n.T("settings.autoCheckUpdateHint")).Style(s.FontSize(10), s.TextColor(s.Palette.TextMuted))
+								})
+								ui.Switch(a.autoCheckUpdateSig, "")
+							})
+							ui.Box().Style(styleDividerH)
+							ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(8)).Children(func() {
+								ui.Column().Style(s.Grow(1), s.Gap(2)).Children(func() {
+									ui.Text(i18n.T("settings.includePrereleases")).Style(s.FontSize(11), s.FontWeight(s.Bold), s.TextColor(palTokens.sidebarText))
+									ui.Text(i18n.T("settings.includePrereleasesHint")).Style(s.FontSize(10), s.TextColor(s.Palette.TextMuted))
+								})
+								ui.Switch(a.prereleaseUpdateSig, "")
+							})
+						})
+					})
+
+					ui.Dynamic(func() {
+						_ = a.rev.Get()
+						if a.lastUpdateCheck != "" {
+							displayTime := a.lastUpdateCheck
+							if ts, err := time.Parse(time.RFC3339, a.lastUpdateCheck); err == nil {
+								displayTime = ts.Local().Format("2006-01-02 15:04")
+							}
+							ui.Text(i18n.TArgs("settings.lastChecked", displayTime)).Style(s.FontSize(10), s.TextColor(s.Palette.TextMuted))
+						}
+						if a.updateStatus != "" {
+							ui.Text(a.updateStatus).Style(s.FontSize(11), s.TextColor(palTokens.baseAccent))
+						}
+						if a.updateURL != "" {
+							ui.Text(i18n.TArgs("settings.downloadURL", a.updateURL)).Style(s.FontSize(10), s.TextColor(s.Palette.TextMuted)).Selectable()
+						}
+
+						// 作者与 GitHub 卡片
+						ui.Row().Style(s.Width(s.Fill), s.Padding(8, 10), s.Gap(8), s.Align(s.Center), styleSubtleCard).Children(func() {
+							ui.Icon(iconUser).Style(s.Size(14, 14), s.TextColor(palTokens.baseAccent), s.Shrink(0))
+							ui.Column().Style(s.Grow(1), s.MinWidth(0), s.Gap(2)).Children(func() {
+								ui.Row().Style(s.Gap(6), s.Align(s.Center)).Children(func() {
+									ui.Text(i18n.T("about.author")+": "+brand.Author).Style(s.FontSize(11), s.FontWeight(s.Bold), s.TextColor(palTokens.sidebarText))
+									statusPill(brand.License, palTokens.sameFg, palTokens.sameBg)
+								})
+								ui.Text(brand.RepoURL).Style(s.FontSize(10), s.TextColor(s.Palette.TextMuted), s.SingleLine(true)).Selectable()
+							})
+							compactBtn("GitHub", iconExternal, btnSecondary, false).
+								Tooltip(brand.RepoURL).
+								OnClick(func() { a.openExternalURL(brand.RepoURL) })
+							compactBtn(i18n.T("nav.about"), iconInfo, btnSecondary, false).
+								OnClick(func() {
+									a.settingsOpen = false
+									a.aboutOpen = true
+									a.sync()
+								})
+						})
+					})
+				})
+
+				ui.Box().Style(styleDividerH)
+
+				ui.Dynamic(func() {
+					_ = a.langSig.Get()
+					ui.Row().Style(s.Width(s.Fill), s.Justify(s.End)).Children(func() {
+						toolbarBtn(i18n.T("settings.close"), nil, btnPrimary, false).OnClick(func() {
+							a.settingsOpen = false
+							a.sync()
+						})
+					})
+				})
 			})
 		})
+	})
+}
 
-		ui.Box(c).Height(1).FillWidth().Background(pal.cardBorder)
+func (a *workspaceState) aboutModal() {
+	ui.Dialog(a.aboutOpenSig, func(panel ui.Element) {
+		panel.Label(func() string { _ = a.langSig.Get(); return i18n.T("about.title") }).
+			Style(s.Width(430), s.MaxWidth(430), s.Padding(18, 20), s.Gap(12), s.Radius(12))
 
-		// 快捷键一览
-		ui.Column(c).FillWidth().Gap(5).Children(func() {
-			ui.Row(c).Gap(6).AlignItems(ui.Center).Children(func() {
-				components.Icon(c, iconKeyboard).Size(13, 13).TextColor(pal.baseAccent)
-				components.Text(c, i18n.T("settings.shortcuts")).FontSize(12).Bold().TextColor(pal.sidebarText)
+		ui.Dynamic(func() {
+			_ = a.rev.Get()
+			ui.Row().Style(s.Width(s.Fill), s.Align(s.Center)).Children(func() {
+				ui.Row().Style(s.Gap(6), s.Align(s.Center)).Children(func() {
+					ui.Icon(iconInfo).Style(s.Size(16, 16), s.TextColor(palTokens.baseAccent))
+					ui.Text(i18n.T("about.title")).Style(s.FontSize(15), s.FontWeight(s.Bold), s.TextColor(palTokens.sidebarText))
+				})
+				ui.Box().Style(s.Grow(1))
+				iconCloseBtn(i18n.T("settings.close"), func() {
+					a.aboutOpen = false
+					a.sync()
+				})
 			})
-			shortcuts := [][2]string{
-				{i18n.T("settings.shortcutPreferences"), modKey + ","},
-				{i18n.T("settings.shortcutSave"), modKey + "S"},
-				{i18n.T("settings.shortcutUndoRedo"), modKey + "Z / " + shiftKey + "Z"},
-				{i18n.T("settings.shortcutFind"), modKey + "F"},
-			}
-			ui.Row(c).FillWidth().Gap(6).Wrap().Children(func() {
-				for _, sc := range shortcuts {
-					sc := sc
-					ui.Row(c).Grow(1).Basis(0).MinWidth(180).Padding(4, 8).Radius(6).AlignItems(ui.Center).Background(pal.subtleSurface).Border(1, pal.cardBorder).Children(func() {
-						components.Text(c, sc[0]).Grow(1).FontSize(11).TextColor(t.TextMuted).SingleLine()
-						statusPill(c, sc[1], pal.sidebarText, pal.cardBg)
+
+			ui.Box().Style(styleDividerH)
+
+			// 顶部品牌标识
+			ui.Row().Style(s.Width(s.Fill), s.Padding(6, 4), s.Gap(12), s.Align(s.Center)).Children(func() {
+				if icon := a.appIcon(); icon != nil {
+					ui.Box().Style(s.Size(48, 48), styleCenter, s.Radius(12), styleSubtleCard).Children(func() {
+						ui.Image(icon).Label(i18n.T("a11y.appIcon")).Style(s.Size(36, 36))
+					})
+				}
+				ui.Column().Style(s.Grow(1), s.MinWidth(0), s.Gap(4)).Children(func() {
+					ui.Row().Style(s.Gap(8), s.Align(s.Center)).Children(func() {
+						ui.Text("GoCompare").Style(s.FontSize(18), s.FontWeight(s.Bold), s.TextColor(palTokens.sidebarText))
+						statusPill("v"+brand.AppVersion(), palTokens.baseAccent, palTokens.baseBg)
+					})
+					ui.Text(i18n.T("about.desc")).Style(s.FontSize(11), s.TextColor(s.Palette.TextMuted))
+				})
+			})
+
+			// 作者与开源信息列表
+			ui.Column().Style(s.Width(s.Fill), s.Padding(10, 12), s.Gap(8), styleSubtleCard).Children(func() {
+				ui.Row().Style(s.Width(s.Fill), s.Align(s.Center)).Children(func() {
+					ui.Text(i18n.T("about.author")).Style(s.Width(90), s.FontSize(11), s.TextColor(s.Palette.TextMuted))
+					ui.Text(brand.Author).Style(s.Grow(1), s.FontSize(12), s.FontWeight(s.Bold), s.TextColor(palTokens.sidebarText)).Selectable()
+				})
+				ui.Box().Style(styleDividerH)
+				ui.Row().Style(s.Width(s.Fill), s.Gap(8), s.Align(s.Center)).Children(func() {
+					ui.Text(i18n.T("about.github")).Style(s.Width(90), s.FontSize(11), s.TextColor(s.Palette.TextMuted))
+					ui.Text(brand.RepoURL).Style(s.Grow(1), s.MinWidth(0), s.FontSize(11), s.TextColor(palTokens.baseAccent), s.SingleLine(true)).Selectable()
+					compactBtn(i18n.T("about.openGithub"), iconExternal, btnSecondary, false).
+						OnClick(func() { a.openExternalURL(brand.RepoURL) })
+				})
+				ui.Box().Style(styleDividerH)
+				ui.Row().Style(s.Width(s.Fill), s.Align(s.Center)).Children(func() {
+					ui.Text(i18n.T("about.license")).Style(s.Width(90), s.FontSize(11), s.TextColor(s.Palette.TextMuted))
+					ui.Text(brand.License).Style(s.Grow(1), s.FontSize(11), s.TextColor(palTokens.sidebarText))
+				})
+				if fw := a.frameworkVersion(); fw != "" {
+					ui.Box().Style(styleDividerH)
+					ui.Row().Style(s.Width(s.Fill), s.Align(s.Center)).Children(func() {
+						ui.Text(i18n.T("about.framework")).Style(s.Width(90), s.FontSize(11), s.TextColor(s.Palette.TextMuted))
+						ui.Text("MyGo "+fw).Style(s.Grow(1), s.FontSize(11), s.TextColor(palTokens.sidebarText))
 					})
 				}
 			})
-		})
 
-		ui.Box(c).Height(1).FillWidth().Background(pal.cardBorder)
-
-		// 软件更新与作者/GitHub 信息
-		ui.Column(c).FillWidth().Gap(6).Children(func() {
-			ui.Row(c).FillWidth().Gap(8).AlignItems(ui.Center).Children(func() {
-				components.Text(c, i18n.T("settings.updateSection")).FontSize(12).Bold().TextColor(pal.sidebarText)
-				components.Text(c, i18n.TArgs("settings.currentVersion", brand.AppVersion())).FontSize(11).TextColor(t.TextMuted)
-				ui.Box(c).Grow(1)
-				compactBtn(c.Key("check-update"), i18n.T("settings.checkUpdate"), iconSync, components.ButtonSecondary, a.updateChecking).
-					OnClick(func() { a.checkForUpdates("") })
-			})
 			if a.updateStatus != "" {
-				components.Text(c, a.updateStatus).FontSize(11).TextColor(pal.baseAccent)
-			}
-			if a.updateURL != "" {
-				components.Text(c, i18n.TArgs("settings.downloadURL", a.updateURL)).FontSize(11).TextColor(t.TextMuted)
+				ui.Text(a.updateStatus).Style(s.FontSize(11), s.TextColor(palTokens.baseAccent))
 			}
 
-			// 作者与 GitHub 卡片
-			ui.Row(c).FillWidth().Padding(8, 10).Gap(8).Radius(7).AlignItems(ui.Center).Background(pal.subtleSurface).Border(1, pal.cardBorder).Children(func() {
-				components.Icon(c, iconUser).Size(14, 14).TextColor(pal.baseAccent)
-				ui.Column(c).Grow(1).MinWidth(0).Gap(2).Children(func() {
-					ui.Row(c).Gap(6).AlignItems(ui.Center).Children(func() {
-						components.Text(c, i18n.T("about.author")+": "+brand.Author).FontSize(11).Bold().TextColor(pal.sidebarText)
-						statusPill(c, brand.License, pal.sameFg, pal.sameBg)
-					})
-					components.Text(c, brand.RepoURL).FontSize(10).TextColor(t.TextMuted).SingleLine().Selectable()
-				})
-				compactBtn(c.Key("settings-open-github"), "GitHub", iconExternal, components.ButtonSecondary, false).
-					Tooltip(brand.RepoURL).
-					OnClick(func() { a.openExternalURL(brand.RepoURL) })
-				compactBtn(c.Key("settings-open-about"), i18n.T("nav.about"), iconInfo, components.ButtonSecondary, false).
+			ui.Box().Style(styleDividerH)
+
+			ui.Row().Style(s.Width(s.Fill), s.Gap(8), s.Align(s.Center)).Children(func() {
+				compactBtn(i18n.T("settings.checkUpdate"), iconSync, btnSecondary, a.updateChecking).
 					OnClick(func() {
-						a.settingsOpen = false
-						a.aboutOpen = true
+						a.aboutOpen = false
+						a.openUpdateDialogAndCheck()
 					})
+				ui.Box().Style(s.Grow(1))
+				toolbarBtn(i18n.T("settings.close"), nil, btnPrimary, false).OnClick(func() {
+					a.aboutOpen = false
+					a.sync()
+				})
 			})
-		})
-
-		ui.Box(c).Height(1).FillWidth().Background(pal.cardBorder)
-
-		ui.Row(c).FillWidth().Justify(ui.End).Children(func() {
-			if components.Button(c.Key("settings-done"), i18n.T("settings.close"), components.ButtonPrimary).Clicked() {
-				a.settingsOpen = false
-			}
 		})
 	})
 }
 
-func (a *workspaceState) aboutModal(c *ui.Context, pal uiPalette) {
-	t := c.Theme()
-	components.Dialog(c.Key("about-dialog"), &a.aboutOpen, components.DialogOptions{
-		Label: i18n.T("about.title"),
-	}, func(panel ui.Element) {
-		panel.Width(420)
-		ui.Row(c).FillWidth().AlignItems(ui.Center).Children(func() {
-			ui.Row(c).Gap(6).AlignItems(ui.Center).Children(func() {
-				components.Icon(c, iconInfo).Size(16, 16).TextColor(pal.baseAccent)
-				components.Text(c, i18n.T("about.title")).FontSize(15).Bold()
+func (a *workspaceState) textView() {
+	// 双栏头部（支持拖入替换文件）
+	ui.Row().Style(
+		s.Width(s.Fill), s.Gap(1), s.Background(palTokens.cardBorder),
+		s.BorderWidth(0, 0, 1, 0), s.BorderColor(palTokens.cardBorder),
+	).Children(func() {
+		for side := 0; side < 2; side++ {
+			side := side
+			dragOver := ui.NewSignal(false)
+			sideRow := ui.Row().Style(
+				s.Grow(1), s.Basis(0), s.MinWidth(0), s.Height(36),
+				s.Padding(0, 12), s.Gap(8), s.Align(s.Center),
+				s.Dynamic(func() s.Attr {
+					if dragOver.Get() {
+						return s.Of(s.Background(palTokens.baseBg), borderAttr(1.5, palTokens.baseAccent))
+					}
+					return s.Background(palTokens.cardBg)
+				}),
+			).OnFileDragOver(func(over bool) {
+				dragOver.Set(over)
+			}).OnFileDrop(func(files []string) {
+				dragOver.Set(false)
+				a.handleDrop(side, files)
 			})
-			ui.Box(c).Grow(1)
-			if components.IconButton(c, lucide.X(), "✕", components.IconButtonPlain).Clicked() {
-				a.aboutOpen = false
-			}
-		})
-
-		ui.Box(c).Height(1).FillWidth().Background(pal.cardBorder)
-
-		// 顶部品牌标识
-		ui.Row(c).FillWidth().Padding(6, 4).Gap(12).AlignItems(ui.Center).Children(func() {
-			if icon := a.appIcon(); icon != nil {
-				ui.Box(c).Size(48, 48).Center().Radius(12).Background(pal.subtleSurface).Border(1, pal.cardBorder).Children(func() {
-					ui.Image(c, icon).Size(36, 36).Label(i18n.T("a11y.appIcon"))
-				})
-			}
-			ui.Column(c).Grow(1).MinWidth(0).Gap(4).Children(func() {
-				ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
-					components.Text(c, "GoCompare").FontSize(18).Bold().TextColor(pal.sidebarText)
-					statusPill(c, "v"+brand.AppVersion(), pal.baseAccent, pal.baseBg)
-				})
-				components.Text(c, i18n.T("about.desc")).FontSize(11).TextColor(t.TextMuted)
-			})
-		})
-
-		// 作者与开源信息列表
-		ui.Column(c).FillWidth().Padding(10, 12).Gap(8).Radius(8).Background(pal.subtleSurface).Border(1, pal.cardBorder).Children(func() {
-			// 作者
-			ui.Row(c).FillWidth().AlignItems(ui.Center).Children(func() {
-				components.Text(c, i18n.T("about.author")).Width(90).FontSize(11).TextColor(t.TextMuted)
-				components.Text(c, brand.Author).Grow(1).FontSize(12).Bold().TextColor(pal.sidebarText).Selectable()
-			})
-			ui.Box(c).Height(1).FillWidth().Background(pal.cardBorder.Alpha(0.6))
-			// GitHub 地址
-			ui.Row(c).FillWidth().Gap(8).AlignItems(ui.Center).Children(func() {
-				components.Text(c, i18n.T("about.github")).Width(90).FontSize(11).TextColor(t.TextMuted)
-				components.Text(c, brand.RepoURL).Grow(1).MinWidth(0).FontSize(11).TextColor(pal.baseAccent).SingleLine().Selectable()
-				compactBtn(c.Key("about-open-github"), i18n.T("about.openGithub"), iconExternal, components.ButtonSecondary, false).
-					OnClick(func() { a.openExternalURL(brand.RepoURL) })
-			})
-			ui.Box(c).Height(1).FillWidth().Background(pal.cardBorder.Alpha(0.6))
-			// 开源协议
-			ui.Row(c).FillWidth().AlignItems(ui.Center).Children(func() {
-				components.Text(c, i18n.T("about.license")).Width(90).FontSize(11).TextColor(t.TextMuted)
-				components.Text(c, brand.License).Grow(1).FontSize(11).TextColor(pal.sidebarText)
-			})
-			if fw := a.frameworkVersion(); fw != "" {
-				ui.Box(c).Height(1).FillWidth().Background(pal.cardBorder.Alpha(0.6))
-				ui.Row(c).FillWidth().AlignItems(ui.Center).Children(func() {
-					components.Text(c, i18n.T("about.framework")).Width(90).FontSize(11).TextColor(t.TextMuted)
-					components.Text(c, "MyGo "+fw).Grow(1).FontSize(11).TextColor(pal.sidebarText)
-				})
-			}
-		})
-
-		if a.updateStatus != "" {
-			components.Text(c, a.updateStatus).FontSize(11).TextColor(pal.baseAccent)
-		}
-
-		ui.Box(c).Height(1).FillWidth().Background(pal.cardBorder)
-
-		ui.Row(c).FillWidth().Gap(8).AlignItems(ui.Center).Children(func() {
-			compactBtn(c.Key("about-check-update"), i18n.T("settings.checkUpdate"), iconSync, components.ButtonSecondary, a.updateChecking).
-				OnClick(func() { a.checkForUpdates("") })
-			ui.Box(c).Grow(1)
-			if components.Button(c.Key("about-done"), i18n.T("settings.close"), components.ButtonPrimary).Clicked() {
-				a.aboutOpen = false
-			}
-		})
-	})
-}
-
-func (a *workspaceState) textView(c *ui.Context) {
-	t := c.Theme()
-	pal := paletteFor(t)
-	ui.Row(c).Gap(1).Background(pal.cardBorder).BorderWidth(0, 0, 1, 0).BorderColor(pal.cardBorder).Children(func() {
-		for side, p := range a.panes {
-			side, p := side, p
-			name := filepath.Base(p.file.Path)
-			if p.file.Missing() {
-				name += i18n.T("pane.missing")
-			}
-			isDirty := p.buffer.Modified()
-			if isDirty {
-				name += " •"
-			}
-			parent := filepath.Base(filepath.Dir(p.file.Path))
-			sideRow := ui.Row(c.Key(fmt.Sprintf("text-pane-header-%d", side))).Grow(1).Basis(0).MinWidth(0).Height(36).Padding(0, 12).Gap(8).AlignItems(ui.Center)
-			if sideRow.FileDragOver() {
-				sideRow.Background(pal.baseBg).Border(1.5, pal.baseAccent)
-			} else {
-				sideRow.Background(pal.cardBg)
-			}
-			if dropped := sideRow.DroppedFiles(); len(dropped) > 0 {
-				a.handleDrop(side, dropped)
-			}
 			sideRow.Children(func() {
-				sideBadge(c, side, pal)
-				if parent != "" && parent != "." && parent != "/" {
-					components.Text(c, parent+"/").Shrink(0).FontSize(11).TextColor(t.TextMuted).SingleLine()
-				}
-				components.Text(c, name).Bold().FontSize(12).Grow(1).MinWidth(0).SingleLine().Tooltip(p.file.Path)
-				if isDirty {
-					statusPill(c, i18n.T("pane.unsaved"), pal.diffFg, pal.diffBg)
-				}
-				if a.ignoreBlankLines {
-					statusPill(c, i18n.T("pane.blankIgnored"), pal.baseAccent, pal.baseBg)
-				}
-				a.renderPaneUndoRedo(c, side)
-				saveLabel := []string{i18n.T("pane.saveLeft"), i18n.T("pane.saveRight")}[side]
-				compactBtn(c.Key("pane-save"), saveLabel, iconSave, components.ButtonSecondary, a.busy || !isDirty || p.file.ReadOnly()).
-					OnClick(func() { a.save(side) })
-				compactBtn(c.Key("pane-save-as"), i18n.T("pane.saveAs"), nil, components.ButtonSecondary, a.busy || p.file.ReadOnly()).
-					OnClick(func() { a.saveAs(side) })
+				ui.Dynamic(func() {
+					_ = a.rev.Get()
+					p := a.panes[side]
+					if p == nil {
+						return
+					}
+					name := filepath.Base(p.file.Path)
+					if p.file.Missing() {
+						name += i18n.T("pane.missing")
+					}
+					isDirty := p.buffer.Modified()
+					if isDirty {
+						name += " •"
+					}
+					parent := filepath.Base(filepath.Dir(p.file.Path))
+					sideBadge(side)
+					if parent != "" && parent != "." && parent != "/" {
+						ui.Text(parent+"/").Style(s.Shrink(0), s.FontSize(11), s.TextColor(s.Palette.TextMuted), s.SingleLine(true))
+					}
+					ui.Text(name).Tooltip(p.file.Path).Style(s.FontWeight(s.Bold), s.FontSize(12), s.Grow(1), s.MinWidth(0), s.SingleLine(true), s.TextColor(palTokens.sidebarText))
+					if isDirty {
+						statusPill(i18n.T("pane.unsaved"), palTokens.diffFg, palTokens.diffBg)
+					}
+					if a.ignoreBlankLines {
+						statusPill(i18n.T("pane.blankIgnored"), palTokens.baseAccent, palTokens.baseBg)
+					}
+					a.renderPaneUndoRedo(side)
+					saveLabel := []string{i18n.T("pane.saveLeft"), i18n.T("pane.saveRight")}[side]
+					compactBtn(saveLabel, iconSave, btnSecondary, a.busy || !isDirty || p.file.ReadOnly()).
+						OnClick(func() { a.save(side) })
+					compactBtn(i18n.T("pane.saveAs"), nil, btnSecondary, a.busy || p.file.ReadOnly()).
+						OnClick(func() { a.saveAs(side) })
+				})
 			})
 		}
 	})
-	if a.mode == 0 {
-		a.comparisonView(c, "comparison")
-	} else {
-		side := a.mode - 1
-		a.syncAppliedDecorations(&a.diff, pal)
-		p := a.panes[side]
-		p.edit.SoftWrap = a.wrap
-		p.edit.ReadOnly = a.busy || (p.file != nil && p.file.ReadOnly())
-		p.edit.LineBackgrounds = a.diff.Backgrounds[side]
-		p.edit.GutterMarks = a.diff.GutterMarks[side]
-		p.edit.DiffBase = a.activeHistory().baseBuf[side]
-		editor.View(c.Key(a.mode), &p.edit).Grow(1).FillWidth()
+
+	// 中部比较/单栏编辑区（通过 Memo 仅在模式或 DiffState 实例变化时重建）
+	type textStage struct {
+		mode  int
+		blank bool
+		left  *editor.Buffer
+		right *editor.Buffer
+		editP *pane
 	}
-	ui.Row(c).Height(26).Padding(0, 12).Gap(12).AlignItems(ui.Center).Background(pal.cardBg).BorderWidth(1, 0, 0, 0).BorderColor(pal.cardBorder).Children(func() {
-		for _, p := range a.panes {
-			ending := "LF"
-			if p.file.CRLF {
-				ending = "CRLF"
-			}
-			ui.Row(c).Grow(1).Basis(0).MinWidth(0).Gap(6).AlignItems(ui.Center).Children(func() {
-				components.Icon(c, iconFile).Size(11, 11).TextColor(t.TextMuted)
-				components.Text(c, i18n.TArgs("pane.fileInfo", strings.ToUpper(p.file.Encoding), ending, p.buffer.LineCount())).Grow(1).FontSize(11).TextColor(t.TextMuted).SingleLine()
-				if lang := p.buffer.Language(); lang != nil && lang.Name != "" {
-					statusPill(c, lang.Name, pal.sameFg, pal.sameBg)
-				}
-			})
+	stage := ui.NewMemo(func() textStage {
+		_ = a.rev.Get()
+		var editP *pane
+		if a.mode > 0 && a.mode <= 2 {
+			editP = a.panes[a.mode-1]
 		}
+		var lb, rb *editor.Buffer
+		if a.panes[0] != nil {
+			lb = a.panes[0].buffer
+		}
+		if a.panes[1] != nil {
+			rb = a.panes[1].buffer
+		}
+		return textStage{
+			mode:  a.mode,
+			blank: a.ignoreBlankLines,
+			left:  lb,
+			right: rb,
+			editP: editP,
+		}
+	})
+
+	ui.Column().Style(s.Grow(1), s.Width(s.Fill), s.MinHeight(0)).Children(func() {
+		ui.Dynamic(func() {
+			st := stage.Get()
+			if st.mode == 0 {
+				a.comparisonView()
+				return
+			}
+			side := st.mode - 1
+			p := st.editP
+			if p == nil {
+				return
+			}
+			c := ui.Current()
+			pal := paletteFor(c.Theme())
+			a.syncAppliedDecorations(&a.diff, pal)
+			p.edit.SoftWrap = a.wrap
+			p.edit.ReadOnly = a.busy || (p.file != nil && p.file.ReadOnly())
+			p.edit.LineBackgrounds = a.diff.Backgrounds[side]
+			p.edit.GutterMarks = a.diff.GutterMarks[side]
+			p.edit.DiffBase = a.activeHistory().baseBuf[side]
+			editor.View(&p.edit).Style(s.Grow(1), s.Width(s.Fill), s.Height(s.Fill))
+		})
+	})
+
+	// 底部文件编码/行数信息栏
+	ui.Dynamic(func() {
+		_ = a.rev.Get()
+		ui.Row().Style(
+			s.Width(s.Fill), s.Height(26), s.Padding(0, 12), s.Gap(12), s.Align(s.Center),
+			s.Background(palTokens.cardBg),
+			s.BorderWidth(1, 0, 0, 0), s.BorderColor(palTokens.cardBorder),
+		).Children(func() {
+			for _, p := range a.panes {
+				if p == nil {
+					continue
+				}
+				ending := "LF"
+				if p.file.CRLF {
+					ending = "CRLF"
+				}
+				ui.Row().Style(s.Grow(1), s.Basis(0), s.MinWidth(0), s.Gap(6), s.Align(s.Center)).Children(func() {
+					ui.Icon(iconFile).Style(s.Size(11, 11), s.TextColor(s.Palette.TextMuted), s.Shrink(0))
+					ui.Text(i18n.TArgs("pane.fileInfo", strings.ToUpper(p.file.Encoding), ending, p.buffer.LineCount())).
+						Style(s.Grow(1), s.FontSize(11), s.TextColor(s.Palette.TextMuted), s.SingleLine(true))
+					if lang := p.buffer.Language(); lang != nil && lang.Name != "" {
+						statusPill(lang.Name, palTokens.sameFg, palTokens.sameBg)
+					}
+				})
+			}
+		})
 	})
 }
 
-func (a *workspaceState) scratchView(c *ui.Context) {
-	t := c.Theme()
-	pal := paletteFor(t)
+func (a *workspaceState) scratchView() {
 	a.ensureScratch()
-
-	leftBuf := a.scratchPanes[0].buffer
-	rightBuf := a.scratchPanes[1].buffer
-	leftLen := leftBuf.Len()
-	rightLen := rightBuf.Len()
-	leftLines := leftBuf.LineCount()
-	rightLines := rightBuf.LineCount()
+	c := ui.Current()
 
 	// 双栏头部（左侧与右侧）
-	ui.Row(c.Key("scratch-header-row")).Gap(1).Background(pal.cardBorder).BorderWidth(0, 0, 1, 0).BorderColor(pal.cardBorder).Children(func() {
-		sideNames := [2]string{"left", "right"}
+	ui.Dynamic(func() {
+		_ = a.rev.Get()
+		a.ensureScratch()
+		leftBuf := a.scratchPanes[0].buffer
+		rightBuf := a.scratchPanes[1].buffer
+		bufs := [2]*editor.Buffer{leftBuf, rightBuf}
 		paneKeys := [2]string{"pane.leftText", "pane.rightText"}
 		pasteLabelKeys := [2]string{"pane.pasteLeft", "pane.pasteRight"}
 		pastedKeys := [2]string{"scratch.pastedLeft", "scratch.pastedRight"}
 		copiedKeys := [2]string{"scratch.copiedLeft", "scratch.copiedRight"}
-		bufs := [2]*editor.Buffer{leftBuf, rightBuf}
-		lineCounts := [2]int{leftLines, rightLines}
-		lens := [2]int{leftLen, rightLen}
-		for side := 0; side < 2; side++ {
-			side := side
-			buf, nLines, nBytes := bufs[side], lineCounts[side], lens[side]
-			ui.Row(c.Key("scratch-header-"+sideNames[side])).Grow(1).Basis(0).MinWidth(0).Height(38).Padding(0, 12).Gap(8).AlignItems(ui.Center).Background(pal.cardBg).Children(func() {
-				sideBadge(c, side, pal)
-				components.Text(c, i18n.T(paneKeys[side])).Bold().FontSize(12).TextColor(pal.sidebarText).SingleLine()
-				components.Text(c, i18n.TArgs("scratch.stat", nLines, nBytes)).FontSize(11).TextColor(t.TextMuted).SingleLine()
-				ui.Box(c).Grow(1)
-				a.renderPaneUndoRedo(c, side)
 
-				compactBtn(c.Key("paste-"+sideNames[side]), i18n.T("pane.paste"), nil, components.ButtonSecondary, false).
-					Label(i18n.T(pasteLabelKeys[side])).
-					OnClick(func() {
-						clip := c.Services().ReadClipboard()
-						if clip != "" {
-							buf.Reset(clip)
-							a.scratchHistory.setBaseline(a.scratchPanes, side, clip)
-							a.scratchHistory.removeSide(&a.scratchHistory.undo, side)
-							a.scratchHistory.removeSide(&a.scratchHistory.redo, side)
-							a.scratchHistory.applied[side] = nil
-							a.recompute()
-							a.message = i18n.TArgs(pastedKeys[side], len(clip))
-						} else {
-							a.message = i18n.T("scratch.clipboardEmpty")
-						}
-					})
-				compactBtn(c.Key("copy-"+sideNames[side]), i18n.T("pane.copy"), nil, components.ButtonSecondary, nBytes == 0).
-					OnClick(func() {
-						c.Services().WriteClipboard(buf.String())
-						a.message = i18n.T(copiedKeys[side])
-					})
-				compactBtn(c.Key("clear-"+sideNames[side]), i18n.T("pane.clear"), nil, components.ButtonSecondary, nBytes == 0).
-					OnClick(func() {
-						a.scratchHistory.sync(a.scratchPanes)
-						buf.Set("")
-						a.scratchHistory.recordEdit(a.scratchPanes, side)
-						a.refreshComparison()
-					})
-				compactBtn(c.Key("save-"+sideNames[side]), i18n.T("pane.saveAs"), nil, components.ButtonSecondary, nBytes == 0).
-					OnClick(func() { a.saveScratchAs(side) })
+		ui.Row().Style(
+			s.Width(s.Fill), s.Gap(1), s.Background(palTokens.cardBorder),
+			s.BorderWidth(0, 0, 1, 0), s.BorderColor(palTokens.cardBorder),
+		).Children(func() {
+			for side := 0; side < 2; side++ {
+				side := side
+				buf := bufs[side]
+				nLines := buf.LineCount()
+				nBytes := buf.Len()
+				ui.Row().Style(
+					s.Grow(1), s.Basis(0), s.MinWidth(0), s.Height(38),
+					s.Padding(0, 12), s.Gap(8), s.Align(s.Center), s.Background(palTokens.cardBg),
+				).Children(func() {
+					sideBadge(side)
+					ui.Text(i18n.T(paneKeys[side])).Style(s.FontWeight(s.Bold), s.FontSize(12), s.TextColor(palTokens.sidebarText), s.SingleLine(true))
+					ui.Text(i18n.TArgs("scratch.stat", nLines, nBytes)).Style(s.FontSize(11), s.TextColor(s.Palette.TextMuted), s.SingleLine(true))
+					ui.Box().Style(s.Grow(1))
+					a.renderPaneUndoRedo(side)
+
+					compactBtn(i18n.T("pane.paste"), nil, btnSecondary, false).
+						Label(i18n.T(pasteLabelKeys[side])).
+						OnClick(func() {
+							clip := c.Clipboard().Text()
+							if clip != "" {
+								buf.Reset(clip)
+								a.scratchHistory.setBaseline(a.scratchPanes, side, clip)
+								a.scratchHistory.removeSide(&a.scratchHistory.undo, side)
+								a.scratchHistory.removeSide(&a.scratchHistory.redo, side)
+								a.scratchHistory.applied[side] = nil
+								a.recompute()
+								a.syncDiffOptions()
+								a.message = i18n.TArgs(pastedKeys[side], len(clip))
+							} else {
+								a.message = i18n.T("scratch.clipboardEmpty")
+							}
+							a.sync()
+						})
+					compactBtn(i18n.T("pane.copy"), nil, btnSecondary, nBytes == 0).
+						OnClick(func() {
+							c.WriteClipboard(buf.String())
+							a.message = i18n.T(copiedKeys[side])
+							a.toast(a.message)
+							a.sync()
+						})
+					compactBtn(i18n.T("pane.clear"), nil, btnSecondary, nBytes == 0).
+						OnClick(func() {
+							a.scratchHistory.sync(a.scratchPanes)
+							buf.Set("")
+							a.scratchHistory.recordEdit(a.scratchPanes, side)
+							a.refreshComparison()
+							a.sync()
+						})
+					compactBtn(i18n.T("pane.saveAs"), nil, btnSecondary, nBytes == 0).
+						OnClick(func() { a.saveScratchAs(side) })
+				})
+			}
+		})
+
+		if leftBuf.Len() == 0 && rightBuf.Len() == 0 {
+			ui.Row().Style(
+				s.Width(s.Fill), s.Height(32), s.Padding(0, 14), s.Gap(8), s.Align(s.Center),
+				s.Background(palTokens.subtleSurface),
+				s.BorderWidth(0, 0, 1, 0), s.BorderColor(palTokens.cardBorder),
+			).Children(func() {
+				ui.Text(i18n.T("pane.scratchTip")).Style(s.FontSize(11), s.TextColor(s.Palette.TextMuted), s.SingleLine(true))
 			})
 		}
 	})
 
-	if leftLen == 0 && rightLen == 0 {
-		ui.Row(c).Height(32).Padding(0, 14).Gap(8).AlignItems(ui.Center).Background(pal.subtleSurface).BorderWidth(0, 0, 1, 0).BorderColor(pal.cardBorder).Children(func() {
-			components.Text(c, i18n.T("pane.scratchTip")).FontSize(11).TextColor(t.TextMuted).SingleLine()
-		})
+	// 核心双栏 DiffView（通过 Memo 仅在切换忽略空行或重建缓冲区时重挂载）
+	type scratchStage struct {
+		blank bool
+		left  *editor.Buffer
+		right *editor.Buffer
 	}
+	stage := ui.NewMemo(func() scratchStage {
+		_ = a.rev.Get()
+		a.ensureScratch()
+		return scratchStage{
+			blank: a.ignoreBlankLines,
+			left:  a.scratchPanes[0].buffer,
+			right: a.scratchPanes[1].buffer,
+		}
+	})
 
-	// 核心双栏 DiffView
-	a.comparisonView(c, "scratch_comparison")
+	ui.Column().Style(s.Grow(1), s.Width(s.Fill), s.MinHeight(0)).Children(func() {
+		ui.Dynamic(func() {
+			_ = stage.Get()
+			a.comparisonView()
+		})
+	})
 }
 
-// comparisonView 绘制当前比较视图；忽略空行时使用独立键和只读副本，避免与可编辑视图共享控件状态。
-func (a *workspaceState) comparisonView(c *ui.Context, key string) {
+// comparisonView 绘制当前比较视图，使用 MyGo 1.0 原生 DiffView、OnEdit、OnView 标尺联动与可选 Connectors 连接带。
+func (a *workspaceState) comparisonView() {
 	diff := a.activeDiff()
-	pal := paletteFor(c.Theme())
+	panes := a.activePanes()
 	editable := !a.busy && !a.ignoreBlankLines
-	if a.ignoreBlankLines {
-		key += "_blank"
-	}
+	c := ui.Current()
+
 	diff.Wrap = a.wrap
 	diff.ScrollPastEnd = true
-	panes := a.activePanes()
+	diff.Connectors = a.diffConnectors
 	diff.Editable = editable && (panes[1] == nil || panes[1].file == nil || !panes[1].file.ReadOnly())
 	diff.OldEditable = editable && (panes[0] == nil || panes[0].file == nil || !panes[0].file.ReadOnly())
-	a.syncAppliedDecorations(diff, pal)
-	diff.CenterWidth = 40
-	diff.RenderCenter = func(c *ui.Context, col ui.Element) {
-		a.renderDiffCenter(c, col, diff, panes, editable)
+	diff.OnEdit = func() {
+		a.refreshComparison()
+		a.bump()
 	}
-	ui.Row(c.Key(key + "-row")).Grow(1).FillWidth().Children(func() {
-		editor.DiffView(c.Key(key), diff).Grow(1).FillHeight()
-		a.renderDiffMinimap(c, key, diff, pal)
+	a.syncAppliedDecorations(diff, paletteFor(c.Theme()))
+	diff.CenterWidth = 40
+	diff.RenderCenter = func(col ui.Element) {
+		a.renderDiffCenter(col, diff, panes, editable)
+	}
+
+	ui.Row().Style(s.Grow(1), s.Width(s.Fill), s.Height(s.Fill), s.MinHeight(0)).Children(func() {
+		editor.DiffView(diff).Style(s.Grow(1), s.Height(s.Fill))
+		a.renderDiffMinimap(diff)
 	})
 }
 
 type minimapMark struct {
 	topFrac float32
 	botFrac float32
-	color   ui.Color
+	color   s.Color
 	focused bool
 }
 
-// renderDiffMinimap 使用 DiffState 的 LineTop / ScrollY / SetScrollY / ViewportHeight
+// renderDiffMinimap 使用 DiffState 的 LineTop / ScrollY / SetScrollY / ViewportHeight / OnView
 // 在对比视图右侧渲染可点击与拖动的差异概览标尺。
-func (a *workspaceState) renderDiffMinimap(c *ui.Context, key string, diff *editor.DiffState, pal uiPalette) {
-	t := c.Theme()
-	var marks []minimapMark
-	var totalH float64
-	if diff != nil {
+func (a *workspaceState) renderDiffMinimap(diff *editor.DiffState) {
+	c := ui.Current()
+	minimap := ui.Box().
+		Label(func() string { _ = a.langSig.Get(); return i18n.T("diff.minimap") }).
+		Tooltip(func() string { _ = a.langSig.Get(); return i18n.T("diff.minimap") }).
+		Style(
+			s.Width(12), s.Height(s.Fill), s.Shrink(0),
+			s.Background(palTokens.subtleSurface),
+			s.BorderWidth(0, 0, 0, 1), s.BorderColor(palTokens.cardBorder),
+			s.Cursor(s.CursorPointer),
+		)
+
+	totalHeight := func() float64 {
+		if diff == nil {
+			return 0
+		}
 		oldLines, newLines := 0, 0
 		if diff.Old != nil {
 			oldLines = diff.Old.LineCount()
@@ -1399,65 +1779,113 @@ func (a *workspaceState) renderDiffMinimap(c *ui.Context, key string, diff *edit
 		if diff.New != nil {
 			newLines = diff.New.LineCount()
 		}
-		totalH = max(diff.LineTop(editor.DiffOld, oldLines), diff.LineTop(editor.DiffNew, newLines))
-		if totalH > 0 && !a.compareRunning && a.compareErr == nil && diff.ComparisonReady() {
-			hunks := diff.Hunks()
-			marks = make([]minimapMark, 0, len(hunks))
-			for i, h := range hunks {
-				side := editor.DiffNew
-				start, end := h.NewStart, h.NewEnd
-				col := pal.diffFg
-				switch {
-				case h.NewEnd <= h.NewStart:
-					side = editor.DiffOld
-					start, end = h.OldStart, h.OldEnd
-					col = pal.leftAccent
-				case h.OldEnd <= h.OldStart:
-					col = pal.rightAccent
-				}
-				top := diff.LineTop(side, start)
-				bot := diff.LineTop(side, end)
-				if bot < top {
-					bot = top
-				}
-				marks = append(marks, minimapMark{
-					topFrac: float32(max(0.0, min(top/totalH, 1.0))),
-					botFrac: float32(max(0.0, min(bot/totalH, 1.0))),
-					color:   col,
-					focused: a.hunkFocus == i+1,
-				})
-			}
-		}
+		return max(diff.LineTop(editor.DiffOld, oldLines), diff.LineTop(editor.DiffNew, newLines))
 	}
 
-	minimap := ui.Box(c.Key(key+"-minimap")).
-		Label(i18n.T("diff.minimap")).
-		Tooltip(i18n.T("diff.minimap")).
-		Width(12).FillHeight().Shrink(0).
-		Background(pal.subtleSurface).
-		BorderWidth(0, 0, 0, 1).BorderColor(pal.cardBorder).
-		Cursor(ui.CursorPointer)
-
-	if diff != nil && totalH > 0 {
-		_, _, held := minimap.Dragged()
-		if held || minimap.Clicked() {
-			if b := minimap.Bounds(); b.H > 0 {
-				_, py, _ := minimap.PointerPosition()
-				ratio := max(0.0, min(float64(py)/float64(b.H), 1.0))
-				target := ratio*totalH - diff.ViewportHeight()/2
-				diff.SetScrollY(max(0.0, target))
-			}
-		}
-	}
-
-	minimap.Draw(func(p *ui.Painter, r ui.Rect) {
-		if r.W <= 0 || r.H <= 0 || totalH <= 0 {
+	var (
+		cachedTotalH float64
+		cachedMarks  []minimapMark
+	)
+	recomputeMarks := func() {
+		if diff == nil {
+			cachedTotalH = 0
+			cachedMarks = nil
 			return
 		}
+		cachedTotalH = totalHeight()
+		if cachedTotalH <= 0 || a.compareRunning || a.compareErr != nil || !diff.ComparisonReady() {
+			cachedMarks = nil
+			return
+		}
+		pal := paletteFor(c.Theme())
+		hunks := diff.Hunks()
+		marks := make([]minimapMark, 0, len(hunks))
+		for i, h := range hunks {
+			side := editor.DiffNew
+			start, end := h.NewStart, h.NewEnd
+			col := pal.diffFg
+			switch {
+			case h.NewEnd <= h.NewStart:
+				side = editor.DiffOld
+				start, end = h.OldStart, h.OldEnd
+				col = pal.leftAccent
+			case h.OldEnd <= h.OldStart:
+				col = pal.rightAccent
+			}
+			top := diff.LineTop(side, start)
+			bot := diff.LineTop(side, end)
+			if bot < top {
+				bot = top
+			}
+			marks = append(marks, minimapMark{
+				topFrac: float32(max(0.0, min(top/cachedTotalH, 1.0))),
+				botFrac: float32(max(0.0, min(bot/cachedTotalH, 1.0))),
+				color:   col,
+				focused: a.hunkFocus == i+1,
+			})
+		}
+		cachedMarks = marks
+	}
+
+	if diff != nil {
+		diff.OnView = func() {
+			if minimap.Valid() {
+				minimap.Repaint()
+			}
+		}
+	}
+
+	// rev、缓冲区行数、差异块或主题变化时更新缓存标尺标记并触发重绘
+	ui.Effect(func() {
+		_ = a.rev.Get()
+		_ = a.paletteSig.Get()
+		recomputeMarks()
+		if minimap.Valid() {
+			minimap.Repaint()
+		}
+	})
+
+	dragging := false
+	scrollTo := func(py float32) {
+		if diff == nil {
+			return
+		}
+		totalH := cachedTotalH
+		if totalH <= 0 {
+			return
+		}
+		if b := minimap.Bounds(); b.H > 0 {
+			ratio := max(0.0, min(float64(py)/float64(b.H), 1.0))
+			target := ratio*totalH - diff.ViewportHeight()/2
+			diff.SetScrollY(max(0.0, target))
+			minimap.Repaint()
+		}
+	}
+	minimap.OnPointer(func(ev ui.PointerEvent) {
+		switch ev.Kind {
+		case ui.PointerPress:
+			if ev.Button == 0 {
+				dragging = true
+				scrollTo(ev.Y)
+			}
+		case ui.PointerMove:
+			if dragging {
+				scrollTo(ev.Y)
+			}
+		case ui.PointerRelease, ui.PointerCancel:
+			dragging = false
+		}
+	})
+
+	minimap.Draw(func(p *ui.Painter, r ui.Rect) {
+		if r.W <= 0 || r.H <= 0 || diff == nil || cachedTotalH <= 0 {
+			return
+		}
+		t := c.Theme()
 		if viewH := diff.ViewportHeight(); viewH > 0 {
 			scrollY := diff.ScrollY()
-			top := float32(max(0.0, min(scrollY/totalH, 1.0))) * r.H
-			h := max(float32(10), float32(min(viewH/totalH, 1.0))*r.H)
+			top := float32(max(0.0, min(scrollY/cachedTotalH, 1.0))) * r.H
+			h := max(float32(10), float32(min(viewH/cachedTotalH, 1.0))*r.H)
 			if top+h > r.H {
 				top = max(float32(0), r.H-h)
 			}
@@ -1467,7 +1895,7 @@ func (a *workspaceState) renderDiffMinimap(c *ui.Context, key string, diff *edit
 			}
 			p.Fill(ui.Rect{X: r.X + 1, Y: r.Y + top, W: max(float32(1), r.W-2), H: h}, lensCol, 2)
 		}
-		for _, m := range marks {
+		for _, m := range cachedMarks {
 			y0 := r.Y + m.topFrac*r.H
 			y1 := r.Y + m.botFrac*r.H
 			mh := max(float32(2), y1-y0)
@@ -1525,10 +1953,11 @@ func (a *workspaceState) syncAppliedDecorations(diff *editor.DiffState, pal uiPa
 }
 
 // renderDiffCenter 在双栏文本比较中间绘制差异块连接与焦点列，支持点击聚焦、就地向左右两侧应用差异块，并标出已应用的修改位置。
-func (a *workspaceState) renderDiffCenter(c *ui.Context, col ui.Element, diff *editor.DiffState, panes [2]*pane, editable bool) {
-	t := c.Theme()
-	pal := paletteFor(t)
-	col.Background(pal.subtleSurface).BorderWidth(0, 1, 0, 1).BorderColor(pal.cardBorder)
+func (a *workspaceState) renderDiffCenter(col ui.Element, diff *editor.DiffState, panes [2]*pane, editable bool) {
+	col.Style(
+		s.Background(palTokens.subtleSurface),
+		s.BorderWidth(0, 1, 0, 1), s.BorderColor(palTokens.cardBorder),
+	)
 	if a.compareRunning || a.compareErr != nil || !diff.ComparisonReady() {
 		return
 	}
@@ -1547,7 +1976,7 @@ func (a *workspaceState) renderDiffCenter(c *ui.Context, col ui.Element, diff *e
 	rightCanApply := editable && (panes[1] == nil || panes[1].file == nil || !panes[1].file.ReadOnly())
 	total := len(bands)
 	col.Children(func() {
-		for idx, ab := range appliedBands {
+		for _, ab := range appliedBands {
 			ab := ab
 			h := max(ab.Height, float32(18))
 			if ab.Top+h < -100 || ab.Top > 4000 {
@@ -1555,27 +1984,29 @@ func (a *workspaceState) renderDiffCenter(c *ui.Context, col ui.Element, diff *e
 			}
 			isLeft := ab.Range.Side == editor.DiffOld
 			tip := i18n.T("diff.appliedRight")
-			accent := pal.rightAccent
-			bg := pal.rightBg.Alpha(0.85)
+			accent := palTokens.rightAccent
+			bg := palTokens.rightBg.Alpha(0.85)
 			if isLeft {
 				tip = i18n.T("diff.appliedLeft")
-				accent = pal.leftAccent
-				bg = pal.leftBg.Alpha(0.85)
+				accent = palTokens.leftAccent
+				bg = palTokens.leftBg.Alpha(0.85)
 			}
-			badge := ui.Row(c.Key(fmt.Sprintf("diff-applied-%d-%d", ab.Range.Side, idx))).
-				Label(tip).
-				Absolute().Left(2).Right(2).Top(ab.Top).Height(h).
-				Center().Gap(1).Radius(4).
-				Background(bg).Border(1, accent.Alpha(0.45)).
-				Tooltip(tip).Cursor(ui.CursorPointer)
-			badge.OnClick(func() { diff.SetSelectedLines(ab.Range, true) })
+			badge := ui.Row().
+				Label(tip).Tooltip(tip).
+				Style(
+					s.Position(s.Absolute), s.Left(2), s.Right(2), s.Top(ab.Top), s.Height(h),
+					styleCenter, s.Gap(1), s.Radius(4),
+					s.Background(bg), borderAttr(1, accent.Alpha(0.45)),
+					s.Cursor(s.CursorPointer),
+				).
+				OnClick(func() { diff.SetSelectedLines(ab.Range, true) })
 			badge.Children(func() {
 				if isLeft {
-					ui.Icon(c, iconChevronLeft).Size(9, 9).TextColor(accent)
-					ui.Icon(c, iconCheck).Size(9, 9).TextColor(accent)
+					ui.Icon(iconChevronLeft).Style(s.Size(9, 9), s.TextColor(accent))
+					ui.Icon(iconCheck).Style(s.Size(9, 9), s.TextColor(accent))
 				} else {
-					ui.Icon(c, iconCheck).Size(9, 9).TextColor(accent)
-					ui.Icon(c, iconChevronRight).Size(9, 9).TextColor(accent)
+					ui.Icon(iconCheck).Style(s.Size(9, 9), s.TextColor(accent))
+					ui.Icon(iconChevronRight).Style(s.Size(9, 9), s.TextColor(accent))
 				}
 			})
 		}
@@ -1586,38 +2017,48 @@ func (a *workspaceState) renderDiffCenter(c *ui.Context, col ui.Element, diff *e
 				continue
 			}
 			focused := a.hunkFocus == band.Index+1
-			bg := pal.diffBg.Alpha(0.55)
-			borderCol := pal.diffFg.Alpha(0.35)
+			bg := palTokens.diffBg.Alpha(0.55)
+			borderCol := palTokens.diffFg.Alpha(0.35)
 			borderW := float32(1)
 			if focused {
-				bg = pal.diffBg
-				borderCol = pal.diffFg
+				bg = palTokens.diffBg
+				borderCol = palTokens.diffFg
 				borderW = 1.5
 			}
 			posTip := i18n.TArgs("status.hunkPosition", band.Index+1, total)
-			item := ui.Row(c.Key(fmt.Sprintf("diff-band-%d", band.Index))).
-				Absolute().Left(1).Right(1).Top(band.Top).Height(h).
-				Center().Gap(2).Radius(4).
-				Background(bg).Border(borderW, borderCol).
-				Tooltip(posTip).Cursor(ui.CursorPointer)
-			item.OnClick(func() { a.selectHunk(band.Index) })
+			item := ui.Row().
+				Tooltip(posTip).
+				Style(
+					s.Position(s.Absolute), s.Left(1), s.Right(1), s.Top(band.Top), s.Height(h),
+					styleCenter, s.Gap(2), s.Radius(4),
+					s.Background(bg), borderAttr(borderW, borderCol),
+					s.Cursor(s.CursorPointer),
+				).
+				OnClick(func() { a.selectHunk(band.Index) })
 			item.Children(func() {
 				if leftCanApply || rightCanApply {
-					btnBg := pal.cardBg.Alpha(0.88)
+					btnBg := palTokens.cardBg.Alpha(0.88)
 					if focused {
-						btnBg = pal.cardBg
+						btnBg = palTokens.cardBg
 					}
 					for side := 0; side < 2; side++ {
 						side := side
-						keyDir, actionKey, icon, col, can := "left", "action.applyLeft", iconChevronLeft, pal.leftAccent, leftCanApply
+						actionKey, icon, col, can := "action.applyLeft", iconChevronLeft, palTokens.leftAccent, leftCanApply
 						if side == 1 {
-							keyDir, actionKey, icon, col, can = "right", "action.applyRight", iconChevronRight, pal.rightAccent, rightCanApply
+							actionKey, icon, col, can = "action.applyRight", iconChevronRight, palTokens.rightAccent, rightCanApply
 						}
-						btn := ui.Button(c.Key(fmt.Sprintf("diff-band-%s-%d", keyDir, band.Index)), "").
-							Label(fmt.Sprintf("%s #%d", i18n.T(actionKey), band.Index+1)).Tooltip(i18n.T(actionKey)).
-							Size(16, 16).Padding(0).Radius(3).Background(btnBg).Border(1, borderCol).Disabled(!can)
-						btn.OnClick(func() { a.applyHunk(band.Index, side) })
-						btn.Children(func() { ui.Icon(c, icon).Size(10, 10).TextColor(col) })
+						btn := ui.Button("").
+							Label(fmt.Sprintf("%s #%d", i18n.T(actionKey), band.Index+1)).
+							Tooltip(i18n.T(actionKey)).
+							Disabled(!can).
+							Style(
+								s.Size(16, 16), s.Padding(0), s.Radius(3), styleCenter,
+								s.Background(btnBg), borderAttr(1, borderCol),
+							).
+							OnClick(func() { a.applyHunk(band.Index, side) })
+						btn.Children(func() {
+							ui.Icon(icon).Style(s.Size(10, 10), s.TextColor(col))
+						})
 					}
 				}
 			})
@@ -1626,51 +2067,50 @@ func (a *workspaceState) renderDiffCenter(c *ui.Context, col ui.Element, diff *e
 }
 
 // renderToolbarUndoRedo 在公共工具栏按需渲染跨侧撤销、重做与恢复按钮；无修改时不占位。
-func (a *workspaceState) renderToolbarUndoRedo(c *ui.Context, prefix string) {
+func (a *workspaceState) renderToolbarUndoRedo() {
 	disabled := a.busy || a.ignoreBlankLines
 	if a.canUndo() {
-		toolbarBtn(c.Key(prefix+"-undo"), i18n.T("action.undo"), iconUndo, components.ButtonSecondary, disabled).
+		toolbarBtn(i18n.T("action.undo"), iconUndo, btnSecondary, disabled).
 			OnClick(a.undo)
 	}
 	if a.canRedo() {
-		toolbarBtn(c.Key(prefix+"-redo"), i18n.T("action.redo"), iconRedo, components.ButtonSecondary, disabled).
+		toolbarBtn(i18n.T("action.redo"), iconRedo, btnSecondary, disabled).
 			OnClick(a.redo)
 	}
 	if a.canRestore() {
-		toolbarBtn(c.Key(prefix+"-restore"), i18n.T("action.restore"), iconReset, components.ButtonSecondary, disabled).
+		toolbarBtn(i18n.T("action.restore"), iconReset, btnSecondary, disabled).
 			OnClick(a.restoreAll)
 	}
 }
 
 // renderPaneUndoRedo 在左右分栏头部按需渲染本侧已改标记、独立撤销、重做与恢复按钮；本侧无修改时不显示。
-func (a *workspaceState) renderPaneUndoRedo(c *ui.Context, side int) {
+func (a *workspaceState) renderPaneUndoRedo(side int) {
 	panes, _ := a.basePanes()
 	if side < 0 || side > 1 || panes[side] == nil {
 		return
 	}
 	p := panes[side]
-	pal := paletteFor(c.Theme())
 	if !a.ignoreBlankLines {
 		if n := len(a.activeHistory().applied[side]); n > 0 {
-			statusPill(c, i18n.TArgs("pane.appliedCount", n), pal.baseAccent, pal.baseBg)
+			statusPill(i18n.TArgs("pane.appliedCount", n), palTokens.baseAccent, palTokens.baseBg)
 		}
 	}
 	disabled := a.busy || a.ignoreBlankLines || (p.file != nil && p.file.ReadOnly())
 	if p.buffer.CanUndo() {
 		label := i18n.T([]string{"pane.undoLeft", "pane.undoRight"}[side])
-		compactBtn(c.Key("pane-undo"), i18n.T("action.undo"), iconUndo, components.ButtonSecondary, disabled).
+		compactBtn(i18n.T("action.undo"), iconUndo, btnSecondary, disabled).
 			Label(label).Tooltip(label).
 			OnClick(func() { a.undoSide(side) })
 	}
 	if p.buffer.CanRedo() {
 		label := i18n.T([]string{"pane.redoLeft", "pane.redoRight"}[side])
-		compactBtn(c.Key("pane-redo"), i18n.T("action.redo"), iconRedo, components.ButtonSecondary, disabled).
+		compactBtn(i18n.T("action.redo"), iconRedo, btnSecondary, disabled).
 			Label(label).Tooltip(label).
 			OnClick(func() { a.redoSide(side) })
 	}
 	if a.canRestoreSide(side) {
 		label := i18n.T([]string{"pane.restoreLeft", "pane.restoreRight"}[side])
-		compactBtn(c.Key("pane-restore"), i18n.T("action.restore"), iconReset, components.ButtonSecondary, disabled).
+		compactBtn(i18n.T("action.restore"), iconReset, btnSecondary, disabled).
 			Label(label).Tooltip(label).
 			OnClick(func() { a.restoreSide(side) })
 	}

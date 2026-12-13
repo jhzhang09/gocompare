@@ -3,6 +3,7 @@ package native
 import (
 	"context"
 
+	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 	"gocompare/internal/i18n"
 	"gocompare/internal/media"
@@ -63,54 +64,54 @@ func (a *workspaceState) clearMedia() {
 }
 
 // mediaView 只显示已加载的标签。没有播放控件，时间推进不会改这些文本。
-func (a *workspaceState) mediaView(c *ui.Context) {
-	t := c.Theme()
-	pal := paletteFor(t)
-
-	ui.Row(c).Height(36).Padding(0, 16).Gap(8).AlignItems(ui.Center).Background(pal.cardBg).BorderWidth(0, 0, 1, 0).BorderColor(pal.cardBorder).Children(func() {
-		ui.Icon(c, iconMediaTag).Size(13, 13).TextColor(pal.baseAccent)
-		ui.Text(c, i18n.T("media.header")).FontSize(11).Bold()
-		statusPill(c, i18n.T("media.noPlayback"), pal.sameFg, pal.sameBg)
-		if a.mediaReady {
-			diffs := mediaDiffCount(a.mediaLeft, a.mediaRight)
-			if diffs == 0 {
-				statusPill(c, i18n.T("dir.equal"), pal.sameFg, pal.sameBg)
-			} else {
-				statusPill(c, i18n.TArgs("table.diffCount", diffs), pal.diffFg, pal.diffBg)
+func (a *workspaceState) mediaView() {
+	ui.Dynamic(func() {
+		_ = a.rev.Get()
+		ui.Row().Style(styleSubHeaderRow).Children(func() {
+			ui.Icon(iconMediaTag).Style(s.Size(13, 13), s.TextColor(palTokens.baseAccent))
+			ui.Text(i18n.T("media.header")).Style(s.FontSize(11), s.FontWeight(s.Bold))
+			statusPill(i18n.T("media.noPlayback"), palTokens.sameFg, palTokens.sameBg)
+			if a.mediaReady {
+				diffs := mediaDiffCount(a.mediaLeft, a.mediaRight)
+				if diffs == 0 {
+					statusPill(i18n.T("dir.equal"), palTokens.sameFg, palTokens.sameBg)
+				} else {
+					statusPill(i18n.TArgs("table.diffCount", diffs), palTokens.diffFg, palTokens.diffBg)
+				}
 			}
-		}
-	})
+		})
 
-	if !a.mediaReady {
-		if a.err == "" {
-			a.modeEmptyView(c, pal, 4)
+		if !a.mediaReady {
+			if a.err == "" {
+				a.modeEmptyView(kindMedia)
+			}
+			return
 		}
-		return
-	}
 
-	ui.Column(c).Grow(1).FillWidth().Padding(14, 16).Gap(12).Children(func() {
-		ui.Row(c).FillWidth().Gap(12).Children(func() {
-			sides := [2]media.Tags{a.mediaLeft, a.mediaRight}
-			tagsKeys := [2]string{"media.leftTags", "media.rightTags"}
-			titleKeys := [2]string{"media.leftTitle", "media.rightTitle"}
-			artistKeys := [2]string{"media.leftArtist", "media.rightArtist"}
-			albumKeys := [2]string{"media.leftAlbum", "media.rightAlbum"}
-			for side := 0; side < 2; side++ {
-				self, other := sides[side], sides[1-side]
-				ui.Column(c).Grow(1).Basis(0).Padding(14, 16).Gap(8).Radius(8).Background(pal.cardBg).Border(1, pal.cardBorder).Children(func() {
-					ui.Row(c).Gap(6).Margin(0, 0, 4).AlignItems(ui.Center).Children(func() {
-						sideBadge(c, side, pal)
-						ui.Text(c, i18n.T(tagsKeys[side])).Bold().FontSize(12)
-						if self.Format != "" {
-							statusPill(c, self.Format, pal.baseAccent, pal.baseBg)
-						}
+		ui.Column().Style(s.Grow(1), s.Width(s.Fill), s.Padding(14, 16), s.Gap(12)).Children(func() {
+			ui.Row().Style(s.Width(s.Fill), s.Gap(12)).Children(func() {
+				sides := [2]media.Tags{a.mediaLeft, a.mediaRight}
+				tagsKeys := [2]string{"media.leftTags", "media.rightTags"}
+				titleKeys := [2]string{"media.leftTitle", "media.rightTitle"}
+				artistKeys := [2]string{"media.leftArtist", "media.rightArtist"}
+				albumKeys := [2]string{"media.leftAlbum", "media.rightAlbum"}
+				for side := 0; side < 2; side++ {
+					self, other := sides[side], sides[1-side]
+					ui.Column().Style(s.Grow(1), s.Basis(0), s.Padding(14, 16), s.Gap(8), styleCard).Children(func() {
+						ui.Row().Style(s.Gap(6), s.Margin(0, 0, 4), s.Align(s.Center)).Children(func() {
+							sideBadge(side)
+							ui.Text(i18n.T(tagsKeys[side])).Style(s.FontWeight(s.Bold), s.FontSize(12))
+							if self.Format != "" {
+								statusPill(self.Format, palTokens.baseAccent, palTokens.baseBg)
+							}
+						})
+						a.mediaFieldRow(i18n.TArgs(titleKeys[side], self.Title), self.Title != other.Title)
+						a.mediaFieldRow(i18n.TArgs(artistKeys[side], self.Artist), self.Artist != other.Artist)
+						a.mediaFieldRow(i18n.TArgs(albumKeys[side], self.Album), self.Album != other.Album)
+						a.mediaExtraRows(self, other)
 					})
-					a.mediaFieldRow(c, pal, i18n.TArgs(titleKeys[side], self.Title), self.Title != other.Title)
-					a.mediaFieldRow(c, pal, i18n.TArgs(artistKeys[side], self.Artist), self.Artist != other.Artist)
-					a.mediaFieldRow(c, pal, i18n.TArgs(albumKeys[side], self.Album), self.Album != other.Album)
-					a.mediaExtraRows(c, pal, self, other)
-				})
-			}
+				}
+			})
 		})
 	})
 }
@@ -136,37 +137,37 @@ func mediaDiffCount(l, r media.Tags) int {
 	return diffs
 }
 
-func (a *workspaceState) mediaExtraRows(c *ui.Context, pal uiPalette, self, other media.Tags) {
+func (a *workspaceState) mediaExtraRows(self, other media.Tags) {
 	if self.Year != "" || other.Year != "" {
-		a.mediaFieldRow(c, pal, i18n.TArgs("media.year", self.Year), self.Year != other.Year)
+		a.mediaFieldRow(i18n.TArgs("media.year", self.Year), self.Year != other.Year)
 	}
 	if self.Track != "" || other.Track != "" {
-		a.mediaFieldRow(c, pal, i18n.TArgs("media.track", self.Track), self.Track != other.Track)
+		a.mediaFieldRow(i18n.TArgs("media.track", self.Track), self.Track != other.Track)
 	}
 	if self.Genre != "" || other.Genre != "" {
-		a.mediaFieldRow(c, pal, i18n.TArgs("media.genre", self.Genre), self.Genre != other.Genre)
+		a.mediaFieldRow(i18n.TArgs("media.genre", self.Genre), self.Genre != other.Genre)
 	}
 	if self.Comment != "" || other.Comment != "" {
-		a.mediaFieldRow(c, pal, i18n.TArgs("media.comment", self.Comment), self.Comment != other.Comment)
+		a.mediaFieldRow(i18n.TArgs("media.comment", self.Comment), self.Comment != other.Comment)
 	}
 	if self.HasPic || other.HasPic {
 		coverText := i18n.T("media.noCover")
 		if self.HasPic {
 			coverText = i18n.TArgs("media.cover", self.PicSize)
 		}
-		a.mediaFieldRow(c, pal, coverText, self.HasPic != other.HasPic || self.PicSize != other.PicSize)
+		a.mediaFieldRow(coverText, self.HasPic != other.HasPic || self.PicSize != other.PicSize)
 	}
 }
 
-func (a *workspaceState) mediaFieldRow(c *ui.Context, pal uiPalette, text string, diff bool) {
-	bg := pal.subtleSurface
+func (a *workspaceState) mediaFieldRow(text string, diff bool) {
+	bg := palTokens.subtleSurface
 	if diff {
-		bg = pal.diffBg
+		bg = palTokens.diffBg
 	}
-	ui.Row(c).FillWidth().Padding(6, 10).Gap(6).Radius(5).AlignItems(ui.Center).Background(bg).Children(func() {
-		ui.Text(c, text).Grow(1).FontSize(12)
+	ui.Row().Style(s.Width(s.Fill), s.Padding(6, 10), s.Gap(6), s.Radius(5), s.Align(s.Center), s.Background(bg)).Children(func() {
+		ui.Text(text).Style(s.Grow(1), s.FontSize(12))
 		if diff {
-			statusPill(c, i18n.T("dir.different"), pal.diffFg, pal.cardBg)
+			statusPill(i18n.T("dir.different"), palTokens.diffFg, palTokens.cardBg)
 		}
 	})
 }

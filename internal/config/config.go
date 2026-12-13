@@ -8,10 +8,25 @@ import (
 )
 
 type Settings struct {
-	Language string `json:"language"`          // "zh-CN", "zh-TW", "en"
-	Theme    string `json:"theme"`             // "system", "light", "dark"
-	Palette  string `json:"palette,omitempty"` // "classic", "emerald", "violet", "graphite", "amber"
+	Language           string `json:"language"`                     // "zh-CN", "zh-TW", "en"
+	Theme              string `json:"theme"`                        // "system", "light", "dark"
+	Palette            string `json:"palette,omitempty"`            // "classic", "emerald", "violet", "graphite", "amber"
+	AutoCheckUpdates   *bool  `json:"autoCheckUpdates,omitempty"`   // nil 表示默认开启
+	IncludePrereleases bool   `json:"includePrereleases,omitempty"` // 是否接收预发布版本
+	SkippedVersion     string `json:"skippedVersion,omitempty"`     // 用户选择跳过的版本号
+	LastUpdateCheck    string `json:"lastUpdateCheck,omitempty"`    // 上次检查时间（RFC3339）
 }
+
+// AutoCheckEnabled 返回是否启用启动自动检查更新；未显式配置时默认开启。
+func (s Settings) AutoCheckEnabled() bool {
+	if s.AutoCheckUpdates == nil {
+		return true
+	}
+	return *s.AutoCheckUpdates
+}
+
+// BoolPtr 返回布尔指针，便于设置可选布尔配置。
+func BoolPtr(v bool) *bool { return &v }
 
 var (
 	currentSettings = Settings{
@@ -56,6 +71,10 @@ func Load() Settings {
 		if s.Palette != "" {
 			currentSettings.Palette = s.Palette
 		}
+		currentSettings.AutoCheckUpdates = s.AutoCheckUpdates
+		currentSettings.IncludePrereleases = s.IncludePrereleases
+		currentSettings.SkippedVersion = s.SkippedVersion
+		currentSettings.LastUpdateCheck = s.LastUpdateCheck
 	}
 	return currentSettings
 }

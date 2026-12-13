@@ -52,6 +52,7 @@ func (a *workspaceState) saveSession(path string) {
 				return
 			}
 			a.message = i18n.T("session.saved")
+			a.toast(a.message)
 		})
 	})
 }
@@ -115,6 +116,7 @@ func (a *workspaceState) openSession(path string) {
 			a.ignoreSpace = s.IgnoreSpace
 			a.install(left, right)
 			a.wrap = s.Wrap
+			a.syncDiffOptions()
 		})
 	})
 }
@@ -126,6 +128,7 @@ func (a *workspaceState) sessionDialog(save bool) {
 		path, err := mygo.Dialog.Save(mygo.SaveDialogOptions{Parent: a.win, Title: i18n.T("session.saveTitle"), DefaultPath: "comparison.gocompare", Filters: []mygo.FileFilter{{Name: i18n.T("session.filterName"), Extensions: []string{"gocompare"}}}})
 		if err != nil {
 			a.err = err.Error()
+			a.sync()
 		} else if path != "" {
 			a.saveSession(path)
 		}
@@ -134,6 +137,7 @@ func (a *workspaceState) sessionDialog(save bool) {
 	paths, err := mygo.Dialog.Open(mygo.OpenDialogOptions{Parent: a.win, Title: i18n.T("session.openTitle"), Filters: []mygo.FileFilter{{Name: i18n.T("session.filterName"), Extensions: []string{"gocompare"}}}})
 	if err != nil {
 		a.err = err.Error()
+		a.sync()
 	} else if len(paths) > 0 {
 		a.guard(func() { a.openSession(paths[0]) })
 	}
@@ -150,6 +154,7 @@ func (a *workspaceState) saveAs(side int) {
 	path, err := mygo.Dialog.Save(mygo.SaveDialogOptions{Parent: a.win, Title: i18n.T("dialog.saveAsTitle"), DefaultPath: defaultPath})
 	if err != nil {
 		a.err = err.Error()
+		a.sync()
 		return
 	}
 	if path != "" {
@@ -180,6 +185,7 @@ func (a *workspaceState) saveAsPath(side int, path string) {
 				a.history.applied[side] = nil
 			}
 			a.message = i18n.TArgs("status.savedAs", f.Path)
+			a.toast(a.message)
 			a.updateTitle()
 		})
 	})

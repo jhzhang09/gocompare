@@ -23,8 +23,8 @@
 
 ## 为什么选择 GoCompare
 
-- **纯正的原生桌面界面，彻底告别 WebView。** 基于 [MyGo](https://github.com/egoist/mygo) 与 [Onevra](https://github.com/oneo-me/onevra) 构建：纯 Go 实现，不含 Electron、WebView、Node.js，无任何外部运行时依赖。单文件体积小巧，冷启动毫秒级响应。
-- **精致现代的工作台体验。** 采用 Onevra `sidebar.Shell` 原生侧边栏架构（完美适配 macOS 沉浸式红绿灯标题栏与侧边栏折叠）、Lucide 矢量图标系统、**5 款精选主题配色**（经典蓝、翡翠绿、暮光紫、石墨灰、暖珀金，均支持浅色／深色／跟随系统自动切换）以及完善的全局快捷键与系统菜单支持。
+- **纯正的原生桌面界面，彻底告别 WebView。** 直接基于 [MyGo 1.0](https://github.com/egoist/mygo)（`-tags mygo_nowebview`）保留式响应式原生 UI 构建：纯 Go 实现，不含 Electron、WebView、Node.js，无任何外部运行时依赖。单文件体积小巧，冷启动毫秒级响应。
+- **精致现代的工作台体验。** 采用 MyGo 1.0 原生隐藏标题栏（macOS 毛玻璃 / Windows Mica 材质）、可拖拽折叠 `ui.Split` 侧边栏、`⌘K` / `Ctrl+K` 全局命令面板、Lucide 矢量图标、**5 款精选主题配色**（经典蓝、翡翠绿、暮光紫、石墨灰、暖珀金，支持浅色／深色／跟随系统及无障碍高对比度），并内置**程序内自动更新**（Markdown 更新日志、下载进度与校验）。
 - **默认安全，零误删风险。** 文件保存采用同目录临时文件原子替换并校验磁盘冲突，绝不静默覆盖外部修改；目录同步严格遵循「**预览计划 → 确认 → 执行**」流程，覆盖或删除前自动备份、记录事务日志，中途出错自动回滚，并支持一键撤销。
 - **本地与远程无缝统一。** 所有比较模式均可直接连接 **SFTP、SMB、FTP/FTPS、WebDAV** 服务器，在可视化对话框中浏览选定文件或目录，支持导入 `~/.ssh/config`、校验 SSH 主机指纹，且密码与私钥口令仅驻留内存。
 - **GUI 与 CLI 共用同一核心引擎。** 桌面端能完成的每一项比较、合并与同步操作，均可通过 `gocompare-cli` 在终端、CI 流水线或 Git `difftool` / `mergetool` 中自动化执行。
@@ -267,8 +267,8 @@ go tool mygo vet .
 
 衷心感谢以下开源项目及其作者为 GoCompare 提供的基础能力支持：
 
-- **[MyGo](https://github.com/egoist/mygo)**（作者 [@egoist](https://github.com/egoist)）—— 纯 Go 原生桌面 UI 框架，为 GoCompare 提供了跨 macOS、Windows 与 Linux 的原生窗口、代码编辑器与高性能差异视图渲染引擎。
-- **[Onevra](https://github.com/oneo-me/onevra)**（作者 [@oneo-me](https://github.com/oneo-me)）—— 现代原生组件库，为 GoCompare 提供了响应式侧边栏外壳（`shells/sidebar`）、交互式图片对比滑块（`ImageCompare`）、精致的表单与弹窗组件以及 Lucide 矢量图标系统。
+- **[MyGo](https://github.com/egoist/mygo)**（作者 [@egoist](https://github.com/egoist)）—— 纯 Go 原生桌面 UI 框架，驱动 GoCompare 在 macOS、Windows 和 Linux 上零 WebView 渲染原生窗口、响应式控件、命令面板、Markdown 更新日志、代码编辑器、差异对比视图与内置自动更新器。
+- **[Lucide](https://lucide.dev/)** —— 简洁一致的 ISC 许可矢量图标集，覆盖工作台各处操作与导航图标。
 - **[golang.org/x/text](https://pkg.go.dev/golang.org/x/text)**、**[golang.org/x/image](https://pkg.go.dev/golang.org/x/image)**、**[golang.org/x/net](https://pkg.go.dev/golang.org/x/net)** 与 **[golang.org/x/crypto](https://pkg.go.dev/golang.org/x/crypto)**。
 - **[pkg/sftp](https://github.com/pkg/sftp)** 与 **[go-smb2](https://github.com/hirochachacha/go-smb2)** —— 提供 SFTP 与 SMBv2/v3 协议支持。
 

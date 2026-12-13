@@ -1,47 +1,8 @@
 package native
 
 import (
+	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
-	"github.com/oneo-me/onevra/source/components"
-	"github.com/oneo-me/onevra/source/icons/lucide"
-	"gocompare/internal/config"
-)
-
-// 矢量 SVG 图标（基于 Onevra Lucide 图标集）
-var (
-	iconTextDiff     = lucide.FileDiff()
-	iconFileDiff     = lucide.FileText()
-	iconFolderDiff   = lucide.Folder()
-	iconGitMerge     = lucide.GitMerge()
-	iconImageDiff    = lucide.Image()
-	iconMediaTag     = lucide.Music()
-	iconVersionReg   = lucide.ShieldCheck()
-	iconRemote       = lucide.Server()
-	iconTable        = lucide.Table()
-	iconCompare      = lucide.Play()
-	iconSwap         = lucide.ArrowLeftRight()
-	iconChevronUp    = lucide.ChevronUp()
-	iconChevronDown  = lucide.ChevronDown()
-	iconChevronLeft  = lucide.ChevronLeft()
-	iconChevronRight = lucide.ChevronRight()
-	iconSearch       = lucide.Search()
-	iconSliders      = lucide.SlidersHorizontal()
-	iconFolderOpen   = lucide.FolderOpen()
-	iconSave         = lucide.Save()
-	iconFile         = lucide.File()
-	iconCheck        = lucide.Check()
-	iconAlert        = lucide.TriangleAlert()
-	iconExternal     = lucide.ExternalLink()
-	iconSync         = lucide.RefreshCw()
-	iconUndo         = lucide.Undo2()
-	iconRedo         = lucide.Redo2()
-	iconReset        = lucide.RotateCcw()
-	iconAnchor       = lucide.Anchor()
-	iconDrop         = lucide.Download()
-	iconInfo         = lucide.Info()
-	iconPalette      = lucide.Palette()
-	iconKeyboard     = lucide.Keyboard()
-	iconUser         = lucide.UserRound()
 )
 
 const (
@@ -71,7 +32,7 @@ func paletteNameOf(idx int) string {
 }
 
 // palettePreviewColor 返回各主题预设在设置面板中的代表色圆点。
-func palettePreviewColor(idx int) ui.Color {
+func palettePreviewColor(idx int) s.Color {
 	colors := map[string]string{
 		paletteEmerald:  "#059669",
 		paletteViolet:   "#6366f1",
@@ -79,9 +40,9 @@ func palettePreviewColor(idx int) ui.Color {
 		paletteAmber:    "#d97706",
 	}
 	if hex, ok := colors[paletteNameOf(idx)]; ok {
-		return ui.Hex(hex)
+		return s.Hex(hex)
 	}
-	return ui.Hex("#2563eb")
+	return s.Hex("#2563eb")
 }
 
 type presetSpec struct {
@@ -108,7 +69,7 @@ var lightPresets = map[string]presetSpec{
 
 // buildPresetTheme 根据预设名和日间/夜间状态构造完整 ui.Theme。
 func buildPresetTheme(preset string, dark bool) *ui.Theme {
-	black, white := ui.RGB(0, 0, 0), ui.RGB(255, 255, 255)
+	black, white := s.RGB(0, 0, 0), s.RGB(255, 255, 255)
 	table, t := lightPresets, ui.LightTheme()
 	if dark {
 		table, t = darkPresets, ui.DarkTheme()
@@ -118,158 +79,246 @@ func buildPresetTheme(preset string, dark bool) *ui.Theme {
 	if !ok {
 		spec = table[paletteClassic]
 	}
-	accent := ui.Hex(spec.accent)
+	accent := s.Hex(spec.accent)
 	hoverTarget := black
 	if spec.hoverMixWhite {
 		hoverTarget = white
 	}
 	t.Radius = 7
-	t.Background = ui.Hex(spec.bg)
-	t.Surface = ui.Hex(spec.surf)
-	t.SurfaceHover = ui.Hex(spec.hover)
-	t.SurfacePressed = ui.Hex(spec.press)
-	t.Border = ui.Hex(spec.border)
-	t.Text = ui.Hex(spec.text)
-	t.TextMuted = ui.Hex(spec.muted)
+	t.Background = s.Hex(spec.bg)
+	t.Surface = s.Hex(spec.surf)
+	t.SurfaceHover = s.Hex(spec.hover)
+	t.SurfacePressed = s.Hex(spec.press)
+	t.Border = s.Hex(spec.border)
+	t.Text = s.Hex(spec.text)
+	t.TextMuted = s.Hex(spec.muted)
 	t.Accent = accent
 	t.AccentHover = accent.Mix(hoverTarget, spec.hoverMix)
 	t.AccentPressed = accent.Mix(black, spec.pressMix)
-	t.AccentText = ui.Hex(spec.accentText)
+	t.AccentText = s.Hex(spec.accentText)
 	if dark {
-		t.Danger, t.Warning, t.Success = ui.Hex("#f87171"), ui.Hex("#fbbf24"), ui.Hex("#34d399")
+		t.Danger, t.Warning, t.Success = s.Hex("#f87171"), s.Hex("#fbbf24"), s.Hex("#34d399")
 		t.Selection, t.Focus, t.Scrollbar = t.Accent.Alpha(0.26), t.Accent.Alpha(0.75), t.Text.Alpha(0.32)
 	} else {
-		t.Danger, t.Warning, t.Success = ui.Hex("#dc2626"), ui.Hex("#d97706"), ui.Hex("#059669")
+		t.Danger, t.Warning, t.Success = s.Hex("#dc2626"), s.Hex("#d97706"), s.Hex("#059669")
 		t.Selection, t.Focus, t.Scrollbar = t.Accent.Alpha(0.20), t.Accent.Alpha(0.55), t.Text.Alpha(0.28)
 	}
 	return t
 }
 
-// activeTheme 返回当前配置下的主题（供 Shell.Theme 与无 Shell 视图共用）。
-func activeTheme(c *ui.Context) *ui.Theme {
-	t := buildPresetTheme(config.Current().Palette, c.Theme().Dark)
-	p := c.Preferences()
+func buildPresetThemeWithPrefs(preset string, dark bool, p ui.Preferences) *ui.Theme {
+	t := buildPresetTheme(preset, dark)
 	if p.HighContrast {
 		t.Border = t.Border.Mix(t.Text, 0.45)
 		t.TextMuted = t.TextMuted.Mix(t.Text, 0.4)
 		t.Focus.A = 255
 		t.Scrollbar = t.Scrollbar.Alpha(1.6)
 	}
-	if s := p.TextScale; s > 0 && s != 1 {
-		t.FontSize *= s
+	if scale := p.TextScale; scale > 0 && scale != 1 {
+		t.FontSize *= scale
 	}
 	return t
 }
 
-// applyOnevraTheme 将当前活动主题应用到当前帧，并返回主题实例。
-func applyOnevraTheme(c *ui.Context) *ui.Theme {
-	t := activeTheme(c)
-	c.SetTheme(t)
-	return t
-}
-
-// uiPalette 定义融合 Onevra 基底与 GoCompare 语义差异色的调色板
+// uiPalette 使用 MyGo 1.0 语义化色板令牌与 LightDark 动态颜色，自动随明暗外观与预设切换。
 type uiPalette struct {
-	sidebarBg, sidebarBorder, sidebarText, sidebarMuted          ui.Color
-	appBg, headerBg, subtleSurface, cardBg, cardBorder           ui.Color
-	leftAccent, leftBg, rightAccent, rightBg, baseAccent, baseBg ui.Color
-	sameFg, sameBg, diffFg, diffBg, dangerFg, dangerBg           ui.Color
-	successFg, successBg                                         ui.Color
+	sidebarBg, sidebarBorder, sidebarText, sidebarMuted          s.Color
+	appBg, headerBg, subtleSurface, cardBg, cardBorder           s.Color
+	leftAccent, leftBg, rightAccent, rightBg, baseAccent, baseBg s.Color
+	sameFg, sameBg, diffFg, diffBg, dangerFg, dangerBg           s.Color
+	successFg, successBg                                         s.Color
 }
 
+var palTokens = uiPalette{
+	sidebarBg:     s.LightDark(s.Hex("#f3f6fa"), s.Hex("#162032")),
+	sidebarBorder: s.Palette.Border,
+	sidebarText:   s.Palette.Text,
+	sidebarMuted:  s.Palette.TextMuted,
+	appBg:         s.Palette.Background,
+	headerBg:      s.Palette.Surface,
+	subtleSurface: s.LightDark(s.Hex("#f1f5f9"), s.Hex("#172133")),
+	cardBg:        s.Palette.Surface,
+	cardBorder:    s.Palette.Border,
+	leftAccent:    s.LightDark(s.Hex("#15803d"), s.Hex("#4ade80")),
+	leftBg:        s.LightDark(s.Hex("#dcfce7"), s.Hex("#162c20")),
+	rightAccent:   s.LightDark(s.Hex("#7c3aed"), s.Hex("#c084fc")),
+	rightBg:       s.LightDark(s.Hex("#f3e8ff"), s.Hex("#2b1c3b")),
+	baseAccent:    s.Palette.Accent,
+	baseBg:        s.Palette.Accent.Alpha(0.14),
+	sameFg:        s.Palette.TextMuted,
+	sameBg:        s.Palette.Text.Alpha(0.06),
+	diffFg:        s.Palette.Warning,
+	diffBg:        s.LightDark(s.Hex("#fef3c7"), s.Hex("#3b2a10")),
+	dangerFg:      s.Palette.Danger,
+	dangerBg:      s.LightDark(s.Hex("#ffe4e6"), s.Hex("#3b1c22")),
+	successFg:     s.Palette.Success,
+	successBg:     s.LightDark(s.Hex("#dcfce7"), s.Hex("#152e20")),
+}
+
+// paletteFor 返回具体解析后的调色板颜色（供 Canvas 绘制回调和编辑器背景色使用）。
 func paletteFor(t *ui.Theme) uiPalette {
+	if t == nil {
+		t = ui.LightTheme()
+	}
 	if t.Dark {
 		return uiPalette{
 			sidebarBg: t.Surface, sidebarBorder: t.Border, sidebarText: t.Text, sidebarMuted: t.TextMuted,
 			appBg: t.Background, headerBg: t.Surface, subtleSurface: t.Background.Mix(t.Surface, 0.55), cardBg: t.Surface, cardBorder: t.Border,
-			leftAccent: ui.Hex("#4ade80"), leftBg: ui.Hex("#162c20"), rightAccent: ui.Hex("#c084fc"), rightBg: ui.Hex("#2b1c3b"), baseAccent: t.Accent, baseBg: t.Accent.Alpha(0.18),
-			sameFg: t.TextMuted, sameBg: t.Text.Alpha(0.06), diffFg: t.Warning, diffBg: ui.Hex("#3b2a10"),
-			dangerFg: t.Danger, dangerBg: ui.Hex("#3b1c22"), successFg: t.Success, successBg: ui.Hex("#152e20"),
+			leftAccent: s.Hex("#4ade80"), leftBg: s.Hex("#162c20"), rightAccent: s.Hex("#c084fc"), rightBg: s.Hex("#2b1c3b"), baseAccent: t.Accent, baseBg: t.Accent.Alpha(0.18),
+			sameFg: t.TextMuted, sameBg: t.Text.Alpha(0.06), diffFg: t.Warning, diffBg: s.Hex("#3b2a10"),
+			dangerFg: t.Danger, dangerBg: s.Hex("#3b1c22"), successFg: t.Success, successBg: s.Hex("#152e20"),
 		}
 	}
 	return uiPalette{
 		sidebarBg: t.Background.Mix(t.Text, 0.025), sidebarBorder: t.Border, sidebarText: t.Text, sidebarMuted: t.TextMuted,
 		appBg: t.Background, headerBg: t.Surface, subtleSurface: t.Background.Mix(t.Text, 0.02), cardBg: t.Surface, cardBorder: t.Border,
-		leftAccent: ui.Hex("#15803d"), leftBg: ui.Hex("#dcfce7"), rightAccent: ui.Hex("#7c3aed"), rightBg: ui.Hex("#f3e8ff"), baseAccent: t.Accent, baseBg: t.Accent.Alpha(0.10),
-		sameFg: t.TextMuted, sameBg: t.Text.Alpha(0.05), diffFg: t.Warning, diffBg: ui.Hex("#fef3c7"),
-		dangerFg: t.Danger, dangerBg: ui.Hex("#ffe4e6"), successFg: t.Success, successBg: ui.Hex("#dcfce7"),
+		leftAccent: s.Hex("#15803d"), leftBg: s.Hex("#dcfce7"), rightAccent: s.Hex("#7c3aed"), rightBg: s.Hex("#f3e8ff"), baseAccent: t.Accent, baseBg: t.Accent.Alpha(0.10),
+		sameFg: t.TextMuted, sameBg: t.Text.Alpha(0.05), diffFg: t.Warning, diffBg: s.Hex("#fef3c7"),
+		dangerFg: t.Danger, dangerBg: s.Hex("#ffe4e6"), successFg: t.Success, successBg: s.Hex("#dcfce7"),
 	}
 }
 
-// statusPill 使用 Onevra Badge 组件渲染极简圆角药丸徽章。
-func statusPill(c *ui.Context, text string, fg, bg ui.Color) {
-	components.Badge(c, text).AlignSelf(ui.Center).Shrink(0).FontSize(11).Padding(2, 7).Background(bg).TextColor(fg).Border(1, fg.Alpha(0.22))
+func borderAttr(w float32, c s.Color) s.Attr {
+	return s.Of(s.BorderWidth(w), s.BorderColor(c))
 }
 
-// sideBadge 左右侧专属高亮标记胶囊。
-func sideBadge(c *ui.Context, side int, pal uiPalette) {
-	label, fg, bg := "LEFT", pal.leftAccent, pal.leftBg
+// 复用样式包（MyGo 1.0 typed style bundles）
+var (
+	styleFill         = s.Of(s.Width(s.Fill), s.Height(s.Fill))
+	styleCenter       = s.Of(s.Align(s.Center), s.Justify(s.Center))
+	styleToolbarRow   = s.Of(s.Width(s.Fill), s.Wrap(true), s.MinHeight(38), s.Padding(5, 14), s.Gap(6), s.Align(s.Center), s.Background(palTokens.headerBg), s.BorderWidth(0, 0, 1, 0), s.BorderColor(palTokens.cardBorder))
+	styleSubHeaderRow = s.Of(s.Width(s.Fill), s.Height(36), s.Padding(0, 16), s.Gap(8), s.Align(s.Center), s.Background(palTokens.cardBg), s.BorderWidth(0, 0, 1, 0), s.BorderColor(palTokens.cardBorder))
+	styleCard         = s.Of(s.Radius(8), s.Background(palTokens.cardBg), s.BorderWidth(1), s.BorderColor(palTokens.cardBorder))
+	styleSubtleCard   = s.Of(s.Radius(7), s.Background(palTokens.subtleSurface), s.BorderWidth(1), s.BorderColor(palTokens.cardBorder))
+	styleDividerH     = s.Of(s.Height(1), s.Width(s.Fill), s.Background(palTokens.cardBorder))
+	styleDividerV     = s.Of(s.Width(1), s.Height(16), s.Margin(0, 2), s.Background(palTokens.cardBorder))
+)
+
+// statusPill 使用原生 MyGo 1.0 Badge 渲染圆角药丸徽章。
+func statusPill(text string, fg, bg s.Color) ui.Element {
+	return ui.Badge(text).Style(
+		s.AlignSelf(s.Center), s.Shrink(0), s.FontSize(11), s.Padding(2, 7), s.Radius(999),
+		s.Background(bg), s.TextColor(fg), borderAttr(1, fg.Alpha(0.24)),
+	)
+}
+
+// sideBadge 左右侧与基准专属标记胶囊。
+func sideBadge(side int) ui.Element {
+	label, fg, bg := "LEFT", palTokens.leftAccent, palTokens.leftBg
 	if side == 1 {
-		label, fg, bg = "RIGHT", pal.rightAccent, pal.rightBg
+		label, fg, bg = "RIGHT", palTokens.rightAccent, palTokens.rightBg
 	} else if side == 2 {
-		label, fg, bg = "BASE", pal.baseAccent, pal.baseBg
+		label, fg, bg = "BASE", palTokens.baseAccent, palTokens.baseBg
 	}
-	components.Badge(c, label).AlignSelf(ui.Center).Shrink(0).FontSize(9).Padding(2, 5).Radius(4).Background(bg).TextColor(fg).Border(1, fg.Alpha(0.25))
+	return ui.Badge(label).Style(
+		s.AlignSelf(s.Center), s.Shrink(0), s.FontSize(9), s.FontWeight(s.Bold),
+		s.Padding(2, 5), s.Radius(4),
+		s.Background(bg), s.TextColor(fg), borderAttr(1, fg.Alpha(0.25)),
+	)
 }
 
-func makeBtn(c *ui.Context, label string, icon *ui.SVG, variant components.ButtonVariant, padV, padH, gap, rad float32, shrink, bold, disabled bool, fg *ui.Color) ui.Element {
-	btn := components.Button(c, "", variant).Label(label).Padding(padV, padH).Gap(gap).Radius(rad).Disabled(disabled)
-	if shrink {
-		btn.Shrink(0)
+type btnVariant int
+
+const (
+	btnSecondary btnVariant = iota
+	btnPrimary
+	btnToolbar
+	btnDanger
+)
+
+func makeBtn(label string, icon *ui.SVG, variant btnVariant, padV, padH, gap, rad float32, noShrink, bold, disabled bool) ui.Element {
+	var btn ui.Element
+	if variant == btnPrimary {
+		btn = ui.PrimaryButton("")
+	} else {
+		btn = ui.Button("")
 	}
-	if disabled {
-		btn.Opacity(0.45)
+	attrs := []s.Attr{
+		s.Padding(padV, padH), s.Gap(gap), s.Radius(rad),
+		s.Align(s.Center), s.Justify(s.Center),
+		s.Disabled(s.Opacity(0.45)),
 	}
+	if noShrink {
+		attrs = append(attrs, s.Shrink(0))
+	}
+	var fg *s.Color
+	switch variant {
+	case btnPrimary:
+		c := s.Palette.AccentText
+		fg = &c
+	case btnDanger:
+		c := palTokens.dangerFg
+		fg = &c
+		attrs = append(attrs,
+			s.Background(palTokens.dangerBg),
+			borderAttr(1, palTokens.dangerFg.Alpha(0.28)),
+			s.TextColor(palTokens.dangerFg),
+			s.Hover(s.Background(palTokens.dangerBg.Alpha(0.85))),
+		)
+	case btnToolbar:
+		c := palTokens.baseAccent
+		fg = &c
+		attrs = append(attrs,
+			s.Background(palTokens.baseBg),
+			borderAttr(1, palTokens.baseAccent.Alpha(0.35)),
+			s.TextColor(palTokens.baseAccent),
+		)
+	}
+	btn.Label(label).Disabled(disabled).Style(attrs...)
 	btn.Children(func() {
 		if icon != nil {
-			ic := components.Icon(c, icon).Size(11, 11)
+			ic := ui.Icon(icon).Style(s.Size(11, 11), s.Shrink(0))
 			if fg != nil {
-				ic.TextColor(*fg)
+				ic.Style(s.TextColor(*fg))
 			}
 		}
-		txt := components.Text(c, label).FontSize(11).SingleLine()
-		if bold || variant == components.ButtonPrimary {
-			txt.Bold()
-		}
-		if fg != nil {
-			txt.TextColor(*fg)
+		if label != "" {
+			txt := ui.Text(label).Style(s.FontSize(11), s.SingleLine(true))
+			if bold || variant == btnPrimary || variant == btnDanger {
+				txt.Style(s.FontWeight(s.Bold))
+			}
+			if fg != nil {
+				txt.Style(s.TextColor(*fg))
+			}
 		}
 	})
 	return btn
 }
 
-func toolbarBtn(c *ui.Context, label string, icon *ui.SVG, variant components.ButtonVariant, disabled bool) ui.Element {
-	return makeBtn(c, label, icon, variant, 4, 9, 4, 6, false, false, disabled, nil)
+func toolbarBtn(label string, icon *ui.SVG, variant btnVariant, disabled bool) ui.Element {
+	return makeBtn(label, icon, variant, 4, 9, 4, 6, false, false, disabled)
 }
 
-func compactBtn(c *ui.Context, label string, icon *ui.SVG, variant components.ButtonVariant, disabled bool) ui.Element {
-	return makeBtn(c, label, icon, variant, 3, 8, 3, 5, true, false, disabled, nil)
+func compactBtn(label string, icon *ui.SVG, variant btnVariant, disabled bool) ui.Element {
+	return makeBtn(label, icon, variant, 3, 8, 3, 5, true, false, disabled)
 }
 
-func dangerBtn(c *ui.Context, label string, icon *ui.SVG, pal uiPalette, disabled bool) ui.Element {
-	fg := pal.dangerFg
-	return makeBtn(c, label, icon, components.ButtonSecondary, 4, 8, 4, 6, true, true, disabled, &fg).
-		Background(pal.dangerBg).Border(1, pal.dangerFg.Alpha(0.28)).TextColor(pal.dangerFg)
+func dangerBtn(label string, icon *ui.SVG, disabled bool) ui.Element {
+	return makeBtn(label, icon, btnDanger, 4, 8, 4, 6, true, true, disabled)
 }
 
-func toggleBtn(c *ui.Context, label string, active, disabled bool) ui.Element {
-	pal := paletteFor(c.Theme())
-	btn := compactBtn(c, label, nil, components.ButtonSecondary, disabled)
+func toggleBtn(label string, active, disabled bool) ui.Element {
+	variant := btnSecondary
 	if active && !disabled {
-		btn.Background(pal.baseBg).Border(1, pal.baseAccent.Alpha(0.35)).TextColor(pal.baseAccent)
+		variant = btnToolbar
 	}
+	return compactBtn(label, nil, variant, disabled)
+}
+
+func iconCloseBtn(label string, onClick func()) ui.Element {
+	btn := ui.Button("").Label(label).Style(
+		s.Size(26, 26), s.Padding(0), s.Radius(6), styleCenter,
+		s.Background(s.Transparent), s.BorderWidth(0),
+		s.Hover(s.Background(s.Palette.SurfaceHover)),
+	).OnClick(onClick)
+	btn.Children(func() {
+		ui.Icon(iconClose).Style(s.Size(13, 13), s.TextColor(s.Palette.TextMuted))
+	})
 	return btn
 }
 
-func simpleSelect(c *ui.Context, selected *string, options []string, disabled bool) ui.Element {
-	sel := components.Select(c, selected)
-	sel.Trigger.Disabled(disabled).Padding(4, 22, 4, 8)
-	sel.Trigger.Children(func() { components.Text(c, *selected).FontSize(11).SingleLine() })
-	sel.Popup(func(panel ui.Element) {
-		for _, opt := range options {
-			item := sel.Item(opt)
-			item.Children(func() { components.Text(c, opt).FontSize(11).SingleLine() })
-		}
-	})
-	return sel.Trigger
+func simpleSelect(selected *ui.Signal[string], options []string, disabled bool) ui.Element {
+	return ui.Select(selected, options).Disabled(disabled).Style(
+		s.FontSize(11), s.Padding(4, 24, 4, 8), s.Radius(6),
+	)
 }

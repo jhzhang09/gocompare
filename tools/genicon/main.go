@@ -8,6 +8,7 @@ import (
 	"log"
 	"os"
 
+	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 )
 
@@ -17,9 +18,9 @@ func main() {
 		log.Fatal(err)
 	}
 	svg := ui.MustParseSVG(data)
-	img := ui.Render(func(c *ui.Context) {
-		c.Root().Background(ui.Transparent)
-		ui.Image(c, svg).Size(1024, 1024)
+	img := ui.Render(func() {
+		ui.Current().Root().Style(s.Background(s.Transparent))
+		ui.Image(svg).Style(s.Size(1024, 1024))
 	}, 1024, 1024, 1)
 	for _, path := range []string{"resources/icon.png", "internal/brand/icon.png"} {
 		f, err := os.Create(path)

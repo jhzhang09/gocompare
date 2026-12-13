@@ -23,8 +23,8 @@ Compare text, source files, directories, spreadsheets, images, audio tags, execu
 
 ## Why GoCompare
 
-- **True native desktop UI, zero web view.** Built with [MyGo](https://github.com/egoist/mygo) and [Onevra](https://github.com/oneo-me/onevra): pure Go, no Electron, no WebView, no Node.js, and no runtime dependencies. Launches instantly as a single lightweight binary per platform.
-- **Refined workbench experience.** Powered by Onevra's responsive `sidebar.Shell` with macOS traffic-light titlebar integration, crisp Lucide vector icons, 5 curated color themes (**Classic Blue**, **Emerald**, **Violet**, **Graphite**, **Warm Amber**) across Light/Dark/System modes, and full keyboard shortcut navigation.
+- **True native desktop UI, zero web view.** Built directly on [MyGo 1.0](https://github.com/egoist/mygo) (`mygo_nowebview`): pure Go retained reactive UI, no Electron, no WebView, no Node.js, and no runtime dependencies. Launches instantly as a single lightweight binary per platform.
+- **Refined workbench experience.** Native hidden titlebar & macOS vibrancy / Windows Mica shell, collapsible resizable `ui.Split` sidebar, `⌘K` / `Ctrl+K` Command Palette, crisp Lucide vector icons, 5 curated color themes (**Classic Blue**, **Emerald**, **Violet**, **Graphite**, **Warm Amber**) across Light/Dark/System modes, and built-in **in-app updates** with Markdown release notes and checksum verification.
 - **Safe by default.** File saves are atomic and conflict-aware, refusing to overwrite external changes on disk or remote servers. Folder synchronization follows a strict **Plan → Confirm → Execute** pipeline with automatic backups, journals, rollback on failure, and one-click undo.
 - **Local and remote in one workflow.** Browse and compare files or entire directory trees over **SFTP, SMB, FTP/FTPS, and WebDAV** right inside the app, with SSH config import, host-key fingerprint verification, and memory-only credential handling.
 - **One core for GUI and CLI.** Every comparison, merge, and sync engine powers both the desktop workbench (`gocompare`) and the scriptable command-line tool (`gocompare-cli`) with deterministic exit codes for Git and CI pipelines.
@@ -267,8 +267,8 @@ To report a security vulnerability, please follow [SECURITY.md](SECURITY.md).
 
 Special thanks to the open-source projects and authors that make GoCompare possible:
 
-- **[MyGo](https://github.com/egoist/mygo)** by [@egoist](https://github.com/egoist) — the pure-Go native desktop UI framework that renders GoCompare's native windows, text editors, and diff views across macOS, Windows, and Linux without web views.
-- **[Onevra](https://github.com/oneo-me/onevra)** by [@oneo-me](https://github.com/oneo-me) — the native component library, responsive sidebar shell (`shells/sidebar`), interactive image comparison slider (`ImageCompare`), and Lucide vector icon system powering GoCompare's modern workbench interface.
+- **[MyGo](https://github.com/egoist/mygo)** by [@egoist](https://github.com/egoist) — the pure-Go native desktop UI framework that renders GoCompare's native windows, reactive controls, Command Palette, Markdown release notes, text editors, diff views, and built-in auto-updater across macOS, Windows, and Linux without web views.
+- **[Lucide](https://lucide.dev/)** — crisp ISC-licensed vector icons used throughout the workbench interface.
 - **[golang.org/x/text](https://pkg.go.dev/golang.org/x/text)**, **[golang.org/x/image](https://pkg.go.dev/golang.org/x/image)**, **[golang.org/x/net](https://pkg.go.dev/golang.org/x/net)**, and **[golang.org/x/crypto](https://pkg.go.dev/golang.org/x/crypto)** from the Go project.
 - **[pkg/sftp](https://github.com/pkg/sftp)** and **[go-smb2](https://github.com/hirochachacha/go-smb2)** for SFTP and SMBv2/v3 protocol support.
 

@@ -107,6 +107,7 @@ func (a *workspaceState) refreshComparison() {
 			}
 			if !a.ignoreBlankLines {
 				a.activeHistory().applied = applied
+				a.syncAppliedDecorations(activeDiff, paletteFor(nil))
 			}
 			hunks := result.Hunks()
 			n := len(hunks)
@@ -123,6 +124,7 @@ func (a *workspaceState) refreshComparison() {
 				a.hunkFocus = 0
 				activeDiff.SetSelectedLines(editor.DiffLineRange{}, false)
 			}
+			activeDiff.Refresh()
 			a.compareAnchors = anchors
 			a.err = ""
 			if wasApply {
@@ -150,7 +152,7 @@ func (a *workspaceState) refreshComparison() {
 		go run()
 	}
 }
-func (a *workspaceState) recompute() { a.compareRequested = false; a.refreshComparison() }
+func (a *workspaceState) recompute() { a.compareRequested = false; a.refreshComparison(); a.bump() }
 
 func extractAppliedRanges(side editor.DiffSide, baseHunks, unresolved []editor.DiffHunk, lineCount int) []editor.DiffLineRange {
 	if len(baseHunks) == 0 {
@@ -199,14 +201,17 @@ func sameAnchors(a, b []textcompare.Anchor) bool { return slices.Equal(a, b) }
 func (a *workspaceState) markAnchorSide(side editor.DiffSide) {
 	if a.ignoreBlankLines {
 		a.err = i18n.T("err.anchorBlank")
+		a.bump()
 		return
 	}
 	if a.panes[0] == nil || !a.diff.ComparisonReady() {
 		a.err = i18n.T("err.compareFirst")
+		a.bump()
 		return
 	}
 	if a.diff.ActiveSide() != side {
 		a.err = i18n.T("err.cursorSide")
+		a.bump()
 		return
 	}
 	line := a.diff.CursorPos().Line
@@ -224,16 +229,19 @@ func (a *workspaceState) markAnchorSide(side editor.DiffSide) {
 		right = i18n.TArgs("anchor.line", a.anchorRight+1)
 	}
 	a.message = i18n.TArgs("anchor.marked", left, right)
+	a.bump()
 }
 
 // commitAnchor 把已标记的左右行追加为锚点，并按锚点重算差异。失败时不增加锚点。
 func (a *workspaceState) commitAnchor() {
 	if a.ignoreBlankLines {
 		a.err = i18n.T("err.anchorBlank")
+		a.bump()
 		return
 	}
 	if a.panes[0] == nil || !a.anchorLeftSet || !a.anchorRightSet {
 		a.err = i18n.T("err.markBoth")
+		a.bump()
 		return
 	}
 	next := append(append([]textcompare.Anchor(nil), a.anchors...), textcompare.Anchor{Left: a.anchorLeft, Right: a.anchorRight})
@@ -248,6 +256,7 @@ func (a *workspaceState) commitAnchor() {
 	for _, p := range next {
 		if p.Left < prevLeft || p.Right < prevRight || p.Left > leftMax || p.Right > rightMax {
 			a.err = i18n.T("err.anchorOrder")
+			a.bump()
 			return
 		}
 		prevLeft, prevRight = p.Left, p.Right

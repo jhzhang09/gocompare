@@ -9,12 +9,10 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
-	"time"
 
 	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/ui"
 	"github.com/egoist/mygo/ui/editor"
-	"github.com/oneo-me/onevra/source/shells/sidebar"
 	"gocompare/internal/brand"
 	"gocompare/internal/compare"
 	"gocompare/internal/config"
@@ -29,7 +27,6 @@ import (
 	"gocompare/internal/regfile"
 	"gocompare/internal/table"
 	"gocompare/internal/textcompare"
-	"gocompare/internal/updater"
 )
 
 // 工作区模式编号，作为模式会话的键；新增模式只能追加，不能重排。
@@ -218,7 +215,6 @@ type modeSession struct {
 
 	directoryRoots    [2]string
 	directoryRows     []compare.Entry
-	directoryList     ui.ListState
 	syncPlan          *operations.Plan
 	dirMergeDecisions []dirmerge.Decision
 	dirFilter         string
@@ -232,7 +228,6 @@ type modeSession struct {
 	mergeOutput string
 	mergeResult *merge.Result
 	mergeRows   []merge.AlignRow
-	mergeAlign  ui.ListState
 	mergeBuffer *editor.Buffer
 	mergeEdit   editor.State
 	mergeLeft   *document.File
@@ -275,6 +270,9 @@ type modeSession struct {
 }
 
 type workspaceState struct {
+	workspaceSignals
+	updateState
+
 	optionsOpen        bool
 	settingsOpen       bool
 	aboutOpen          bool
@@ -284,6 +282,7 @@ type workspaceState struct {
 	ignoreSpace        bool
 	compareIgnoreSpace bool
 	ignoreBlankLines   bool
+	diffConnectors     bool
 	// 忽略空行时比较视图换成去除空行的只读副本，用户缓冲区和保存基线保持原样。
 	blankPanes        [2]*pane
 	blankSources      [2]*editor.Buffer
@@ -303,7 +302,6 @@ type workspaceState struct {
 	dirSearch         string
 	directoryOptions  compare.ScanOptions
 	allowMissing      bool
-	shell             *sidebar.Shell
 	win               *mygo.Window
 	icon              *ui.Bitmap
 	backupDir         string
@@ -312,7 +310,6 @@ type workspaceState struct {
 	kind              int
 	directoryRoots    [2]string
 	directoryRows     []compare.Entry
-	directoryList     ui.ListState
 	onlyDifferences   bool
 	dirFilter         string
 	compareMode       bool
@@ -334,7 +331,6 @@ type workspaceState struct {
 	mergeOutput string
 	mergeResult *merge.Result
 	mergeRows   []merge.AlignRow
-	mergeAlign  ui.ListState
 	mergeBuffer *editor.Buffer
 	mergeEdit   editor.State
 	mergeLeft   *document.File
@@ -357,7 +353,6 @@ type workspaceState struct {
 	// pictureSummary 与画布一起在后台算好，绘制时只读取。
 	pictureSummary   picture.Summary
 	pictureFlips     [2]pictureFlip
-	pictureTolSlider float64
 	pictureSliderPos float32
 	pictureRerender  bool
 
@@ -411,10 +406,6 @@ type workspaceState struct {
 	scratchDiff    editor.DiffState
 	scratchHistory editHistory
 	history        editHistory
-
-	updateChecking bool
-	updateStatus   string
-	updateURL      string
 
 	// remoteSecrets 只在内存中保存远程密码，键为 remote.CredentialKey；不写入会话或设置。
 	remoteSecrets map[string]string
@@ -511,6 +502,12 @@ func Run(args []string) error {
 			message:         i18n.T("status.selectSource"),
 			backupDir:       filepath.Join(configDir, "GoCompare", "backups"),
 			remotesFile:     filepath.Join(configDir, "GoCompare", "remotes.json"),
+			updateState: updateState{
+				autoCheckUpdates:   cfg.AutoCheckEnabled(),
+				includePrereleases: cfg.IncludePrereleases,
+				skippedVersion:     cfg.SkippedVersion,
+				lastUpdateCheck:    cfg.LastUpdateCheck,
+			},
 		}
 		if len(args) == 2 {
 			a.paths = [2]string{args[0], args[1]}
@@ -522,23 +519,25 @@ func Run(args []string) error {
 			a.ensureScratch()
 			a.message = i18n.T("status.scratchReady")
 		}
-		a.shell = sidebar.NewShell(a.shellOptions())
-		a.win = a.shell.Window()
+		a.win = a.createMainWindow()
 		a.installMenu()
 		a.win.OnClose(func(e *mygo.CloseEvent) {
 			if a.busy {
 				e.PreventDefault()
 				a.message = i18n.T("status.closeBusy")
+				a.sync()
 				return
 			}
 			if a.dirty() || a.scratchUnsaved() {
 				e.PreventDefault()
 				a.pending = func() { a.win.Destroy() }
 				a.confirm = true
+				a.sync()
 			}
 		})
 		a.win.OnClosed(func() {
 			a.stopComparison()
+			a.cancelInAppUpdate()
 			if a.cancel != nil {
 				a.cancel()
 			}
@@ -606,6 +605,7 @@ func (a *workspaceState) guard(fn func()) {
 	if a.dirty() {
 		a.pending = fn
 		a.confirm = true
+		a.sync()
 		return
 	}
 	fn()
@@ -613,13 +613,18 @@ func (a *workspaceState) guard(fn func()) {
 func (a *workspaceState) publish(fn func()) {
 	if a.win == nil {
 		fn()
+		a.sync()
 	} else {
-		a.win.Update(fn)
+		a.win.Update(func() {
+			fn()
+			a.sync()
+		})
 	}
 }
 func (a *workspaceState) job(fn func(context.Context)) {
 	a.busy = true
 	a.err = ""
+	a.sync()
 	ctx, cancel := context.WithCancel(context.Background())
 	a.cancel = cancel
 	run := func() { defer cancel(); fn(ctx) }
@@ -630,39 +635,6 @@ func (a *workspaceState) job(fn func(context.Context)) {
 	}
 }
 
-// checkForUpdates 独立于 a.job 运行：更新检查可以和比较任务并行，
-// 不能覆盖当前任务的 cancel，也不能在任务未完成时把 busy 复位。
-func (a *workspaceState) checkForUpdates(customURL string) {
-	if a.updateChecking {
-		return
-	}
-	a.updateChecking = true
-	a.updateStatus = i18n.T("settings.checkingUpdate")
-	a.updateURL = ""
-	run := func() {
-		ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
-		defer cancel()
-		res, err := updater.Check(ctx, customURL, brand.AppVersion(), updater.ProductApp)
-		a.publish(func() {
-			a.updateChecking = false
-			if err != nil {
-				a.updateStatus = i18n.T("settings.updateFailed") + ": " + err.Error()
-				return
-			}
-			if res.HasUpdate {
-				a.updateStatus = i18n.TArgs("settings.updateAvailable", res.LatestVersion)
-				a.updateURL = res.DownloadURL
-			} else {
-				a.updateStatus = i18n.T("settings.updateLatest")
-			}
-		})
-	}
-	if a.win == nil {
-		run()
-	} else {
-		go run()
-	}
-}
 func (a *workspaceState) load() {
 	if a.busy {
 		return
@@ -673,6 +645,7 @@ func (a *workspaceState) load() {
 	a.allowMissing = false
 	if strings.TrimSpace(paths[0]) == "" || strings.TrimSpace(paths[1]) == "" {
 		a.err = i18n.T("err.selectBothFiles")
+		a.sync()
 		return
 	}
 	if a.kind == kindDirectory {
@@ -730,7 +703,16 @@ func (a *workspaceState) install(left, right *document.File) {
 	a.kind = kindFile
 	a.directoryRows = nil
 	a.paths = [2]string{left.Path, right.Path}
-	a.diff = editor.DiffState{Old: a.panes[0].buffer, New: a.panes[1].buffer, ExpandUnchanged: true, Editable: true, OldEditable: true, ExternalComparison: true, ScrollPastEnd: true}
+	a.diff = editor.DiffState{
+		Old:                a.panes[0].buffer,
+		New:                a.panes[1].buffer,
+		ExpandUnchanged:    true,
+		Editable:           true,
+		OldEditable:        true,
+		ExternalComparison: true,
+		ScrollPastEnd:      true,
+		Connectors:         a.diffConnectors,
+	}
 	a.history = editHistory{}
 	a.history.sync(a.panes)
 	a.anchors = nil
@@ -742,7 +724,9 @@ func (a *workspaceState) install(left, right *document.File) {
 	a.refreshComparison()
 	a.mode = 0
 	a.message = i18n.T("status.filesLoaded")
+	a.syncDiffOptions()
 	a.updateTitle()
+	a.sync()
 }
 func (a *workspaceState) browse(side int) {
 	if a.busy {
@@ -751,10 +735,12 @@ func (a *workspaceState) browse(side int) {
 	paths, err := mygo.Dialog.Open(mygo.OpenDialogOptions{Parent: a.win, Title: i18n.T([]string{"dialog.pickLeft", "dialog.pickRight"}[side]), Directory: a.kind == kindDirectory})
 	if err != nil {
 		a.err = err.Error()
+		a.sync()
 		return
 	}
 	if len(paths) > 0 {
 		a.paths[side] = paths[0]
+		a.sync()
 	}
 }
 
@@ -767,6 +753,7 @@ func (a *workspaceState) handleDrop(side int, files []string) {
 		// 一次性拖入多个文件或文件夹：分别填充左右两侧并触发加载
 		a.paths[0] = files[0]
 		a.paths[1] = files[1]
+		a.sync()
 		a.guard(a.load)
 		return
 	}
@@ -780,6 +767,7 @@ func (a *workspaceState) handleDrop(side int, files []string) {
 				a.kind = kindFile
 			}
 		}
+		a.sync()
 		if strings.TrimSpace(a.paths[1-side]) != "" {
 			a.guard(a.load)
 		}
@@ -791,14 +779,17 @@ func (a *workspaceState) handleDrop(side int, files []string) {
 		if fi, err := os.Stat(first); err == nil && fi.IsDir() && a.kind == kindFile && strings.TrimSpace(a.paths[1]) == "" {
 			a.kind = kindDirectory
 		}
+		a.sync()
 		if strings.TrimSpace(a.paths[1]) != "" {
 			a.guard(a.load)
 		}
 	} else if strings.TrimSpace(a.paths[1]) == "" {
 		a.paths[1] = first
+		a.sync()
 		a.guard(a.load)
 	} else {
 		a.paths[0] = first
+		a.sync()
 		a.guard(a.load)
 	}
 }
@@ -832,12 +823,14 @@ func (a *workspaceState) save(side int) {
 				a.history.applied[side] = nil
 			}
 			a.message = i18n.TArgs("status.saved", filepath.Base(f.Path))
+			a.toast(a.message)
 		})
 	})
 }
 func (a *workspaceState) canApply() (panes [2]*pane, diff *editor.DiffState, ok bool) {
 	if a.ignoreBlankLines {
 		a.message = i18n.T("status.blankReadOnly")
+		a.sync()
 		return panes, nil, false
 	}
 	diff = a.activeDiff()
@@ -855,11 +848,13 @@ func (a *workspaceState) apply(side int) {
 	}
 	if panes[side].file != nil && panes[side].file.ReadOnly() {
 		a.err = document.ErrReadOnly.Error()
+		a.sync()
 		return
 	}
 	hunks := diff.Hunks()
 	if len(hunks) == 0 {
 		a.message = i18n.T("status.selectHunk")
+		a.sync()
 		return
 	}
 	i := 0
@@ -878,11 +873,13 @@ func (a *workspaceState) applyHunk(i int, side int) {
 	}
 	if panes[side].file != nil && panes[side].file.ReadOnly() {
 		a.err = document.ErrReadOnly.Error()
+		a.sync()
 		return
 	}
 	hunks := diff.Hunks()
 	if i < 0 || i >= len(hunks) {
 		a.message = i18n.T("status.selectHunk")
+		a.sync()
 		return
 	}
 	a.pendingFocusHunk = i + 1
@@ -904,7 +901,9 @@ func (a *workspaceState) applyHunk(i int, side int) {
 	}
 	h.recordEdit(panes, side)
 	a.refreshComparison()
+	a.syncDiffOptions()
 	a.message = i18n.T("status.hunkApplied")
+	a.sync()
 }
 
 func (a *workspaceState) activeHistory() *editHistory {
@@ -958,6 +957,7 @@ func (a *workspaceState) resetSideToBaseline(panes [2]*pane, h *editHistory, sid
 func (a *workspaceState) restoreSide(side int) {
 	if a.ignoreBlankLines {
 		a.message = i18n.T("status.blankReadOnly")
+		a.sync()
 		return
 	}
 	panes, _ := a.basePanes()
@@ -966,6 +966,7 @@ func (a *workspaceState) restoreSide(side int) {
 	}
 	if panes[side].file != nil && panes[side].file.ReadOnly() {
 		a.err = document.ErrReadOnly.Error()
+		a.sync()
 		return
 	}
 	if !a.canRestoreSide(side) {
@@ -977,12 +978,15 @@ func (a *workspaceState) restoreSide(side int) {
 	a.hunkFocus = 0
 	a.pendingFocusHunk = 0
 	a.recompute()
+	a.syncDiffOptions()
 	a.message = i18n.T([]string{"status.restoredLeft", "status.restoredRight"}[side])
+	a.sync()
 }
 
 func (a *workspaceState) restoreAll() {
 	if a.ignoreBlankLines {
 		a.message = i18n.T("status.blankReadOnly")
+		a.sync()
 		return
 	}
 	panes, _ := a.basePanes()
@@ -1012,6 +1016,7 @@ func (a *workspaceState) restoreAll() {
 	a.hunkFocus = 0
 	a.pendingFocusHunk = 0
 	a.recompute()
+	a.syncDiffOptions()
 	switch {
 	case restored[0] && restored[1]:
 		a.message = i18n.T("status.restoredBoth")
@@ -1020,6 +1025,7 @@ func (a *workspaceState) restoreAll() {
 	default:
 		a.message = i18n.T("status.restoredRight")
 	}
+	a.sync()
 }
 
 func (a *workspaceState) undoSide(side int) { a.stepSide(side, false) }
@@ -1028,6 +1034,7 @@ func (a *workspaceState) redoSide(side int) { a.stepSide(side, true) }
 func (a *workspaceState) stepSide(side int, isRedo bool) {
 	if a.ignoreBlankLines {
 		a.message = i18n.T("status.blankReadOnly")
+		a.sync()
 		return
 	}
 	panes, _ := a.basePanes()
@@ -1036,6 +1043,7 @@ func (a *workspaceState) stepSide(side int, isRedo bool) {
 	}
 	if panes[side].file != nil && panes[side].file.ReadOnly() {
 		a.err = document.ErrReadOnly.Error()
+		a.sync()
 		return
 	}
 	h := a.activeHistory()
@@ -1060,6 +1068,8 @@ func (a *workspaceState) stepSide(side int, isRedo bool) {
 		a.message = i18n.T([]string{"status.undoneLeft", "status.undoneRight"}[side])
 	}
 	a.refreshComparison()
+	a.syncDiffOptions()
+	a.sync()
 }
 
 func (a *workspaceState) undo() { a.stepHistory(false) }
@@ -1068,6 +1078,7 @@ func (a *workspaceState) redo() { a.stepHistory(true) }
 func (a *workspaceState) stepHistory(isRedo bool) {
 	if a.ignoreBlankLines {
 		a.message = i18n.T("status.blankReadOnly")
+		a.sync()
 		return
 	}
 	panes, diff := a.basePanes()
@@ -1106,6 +1117,8 @@ func (a *workspaceState) stepHistory(isRedo bool) {
 				h.versions[1] = panes[1].buffer.Version()
 				*dst = append(*dst, 2)
 				a.refreshComparison()
+				a.syncDiffOptions()
+				a.sync()
 				return
 			}
 			if c0 {
@@ -1151,6 +1164,7 @@ func (a *workspaceState) ensureScratch() {
 		OldEditable:        true,
 		ExternalComparison: true,
 		ScrollPastEnd:      true,
+		Connectors:         a.diffConnectors,
 	}
 	a.scratchHistory = editHistory{}
 	a.scratchHistory.sync(a.scratchPanes)
@@ -1183,6 +1197,35 @@ func (a *workspaceState) activeDiff() *editor.DiffState {
 	return diff
 }
 
+// syncDiffOptions 将当前编辑/显示选项同步到活动 DiffState 并调用 Refresh。
+func (a *workspaceState) syncDiffOptions() {
+	diff := a.activeDiff()
+	if diff == nil || diff.Old == nil || diff.New == nil {
+		return
+	}
+	panes := a.activePanes()
+	editable := !a.busy && !a.ignoreBlankLines
+	diff.Wrap = a.wrap
+	diff.ScrollPastEnd = true
+	diff.Connectors = a.diffConnectors
+	diff.Editable = editable && (panes[1] == nil || panes[1].file == nil || !panes[1].file.ReadOnly())
+	diff.OldEditable = editable && (panes[0] == nil || panes[0].file == nil || !panes[0].file.ReadOnly())
+	diff.OnEdit = func() {
+		a.refreshComparison()
+		a.bump()
+	}
+	var t *ui.Theme
+	if a.uiCtx != nil {
+		t = a.uiCtx.Theme()
+	}
+	a.syncAppliedDecorations(diff, paletteFor(t))
+	diff.CenterWidth = 40
+	diff.RenderCenter = func(col ui.Element) {
+		a.renderDiffCenter(col, diff, panes, editable)
+	}
+	diff.Refresh()
+}
+
 // ensureBlankView 按源缓冲区身份和版本重建去除空行的只读副本。
 // 源面板缺失时返回 false。重新加载文件或在单栏编辑后版本变化，副本随之重建，不会残留旧内容。
 func (a *workspaceState) ensureBlankView(src [2]*pane, base *editor.DiffState) bool {
@@ -1210,6 +1253,7 @@ func (a *workspaceState) ensureBlankView(src [2]*pane, base *editor.DiffState) b
 		Inline:             base.Inline,
 		ScrollPastEnd:      true,
 		SplitPercent:       base.SplitPercent,
+		Connectors:         a.diffConnectors,
 	}
 	return true
 }
@@ -1231,6 +1275,7 @@ func (a *workspaceState) saveScratchAs(side int) {
 	})
 	if err != nil {
 		a.err = err.Error()
+		a.sync()
 		return
 	}
 	if path != "" {
@@ -1265,6 +1310,7 @@ func (a *workspaceState) saveScratchAsPath(side int, path string) {
 				a.scratchHistory.applied[side] = nil
 			}
 			a.message = i18n.TArgs("status.savedTo", filepath.Base(f.Path))
+			a.toast(a.message)
 		})
 	})
 }
@@ -1300,6 +1346,7 @@ func (a *workspaceState) setIgnoreBlankLines(enabled bool) {
 	a.clearBlankView()
 	panes, _ := a.basePanes()
 	if panes[0] == nil || panes[1] == nil {
+		a.sync()
 		return
 	}
 	a.refreshComparison()
@@ -1310,6 +1357,8 @@ func (a *workspaceState) setIgnoreBlankLines(enabled bool) {
 	} else {
 		a.message = i18n.T("status.blankRestored")
 	}
+	a.syncDiffOptions()
+	a.sync()
 }
 
 func (a *workspaceState) setInlineDiff(enabled bool) {
@@ -1322,6 +1371,8 @@ func (a *workspaceState) setInlineDiff(enabled bool) {
 	base.Inline = inline
 	a.activeDiff().Inline = inline
 	a.refreshComparison()
+	a.syncDiffOptions()
+	a.sync()
 }
 
 func (a *workspaceState) ensureModeSessions() {
@@ -1353,7 +1404,6 @@ func (a *workspaceState) saveModeSession(kind int) {
 		mode:               a.mode,
 		directoryRoots:     a.directoryRoots,
 		directoryRows:      a.directoryRows,
-		directoryList:      a.directoryList,
 		syncPlan:           a.syncPlan,
 		dirMergeDecisions:  a.dirMergeDecisions,
 		dirFilter:          a.dirFilter,
@@ -1366,7 +1416,6 @@ func (a *workspaceState) saveModeSession(kind int) {
 		mergeOutput:        a.mergeOutput,
 		mergeResult:        a.mergeResult,
 		mergeRows:          a.mergeRows,
-		mergeAlign:         a.mergeAlign,
 		mergeBuffer:        a.mergeBuffer,
 		mergeEdit:          a.mergeEdit,
 		mergeLeft:          a.mergeLeft,
@@ -1422,7 +1471,6 @@ func (a *workspaceState) restoreModeSession(kind int) bool {
 	a.mode = sess.mode
 	a.directoryRoots = sess.directoryRoots
 	a.directoryRows = sess.directoryRows
-	a.directoryList = sess.directoryList
 	a.syncPlan = sess.syncPlan
 	a.dirMergeDecisions = sess.dirMergeDecisions
 	a.dirFilter = sess.dirFilter
@@ -1436,7 +1484,6 @@ func (a *workspaceState) restoreModeSession(kind int) bool {
 	a.mergeOutput = sess.mergeOutput
 	a.mergeResult = sess.mergeResult
 	a.mergeRows = sess.mergeRows
-	a.mergeAlign = sess.mergeAlign
 	a.mergeBuffer = sess.mergeBuffer
 	a.mergeEdit = sess.mergeEdit
 	a.mergeLeft = sess.mergeLeft
@@ -1484,36 +1531,20 @@ func (a *workspaceState) applySettings(langIdx, themeIdx int) {
 		i18n.SetLanguage(langs[langIdx])
 	}
 	themeSources := []mygo.ThemeSource{mygo.ThemeLight, mygo.ThemeDark, mygo.ThemeSystem}
-	themeStr := []string{"light", "dark", "system"}
-	tStr := "system"
-	if themeIdx >= 0 && themeIdx < len(themeSources) {
-		tStr = themeStr[themeIdx]
-		if mygo.App.IsReady() {
-			mygo.Theme.SetSource(themeSources[themeIdx])
-		}
+	if themeIdx >= 0 && themeIdx < len(themeSources) && mygo.App.IsReady() {
+		mygo.Theme.SetSource(themeSources[themeIdx])
 	}
-	_ = config.Save(config.Settings{
-		Language: string(i18n.CurrentLanguage()),
-		Theme:    tStr,
-		Palette:  paletteNameOf(a.settingsPalette),
-	})
+	a.persistUpdateConfig()
 	if mygo.App.IsReady() {
 		a.installMenu()
 	}
+	a.sync()
 }
 
 func (a *workspaceState) applyPalette(paletteIdx int) {
 	a.settingsPalette = paletteIdx
-	themeStr := []string{"light", "dark", "system"}
-	tStr := "system"
-	if a.settingsTheme >= 0 && a.settingsTheme < len(themeStr) {
-		tStr = themeStr[a.settingsTheme]
-	}
-	_ = config.Save(config.Settings{
-		Language: string(i18n.CurrentLanguage()),
-		Theme:    tStr,
-		Palette:  paletteNameOf(paletteIdx),
-	})
+	a.persistUpdateConfig()
+	a.sync()
 }
 
 func (a *workspaceState) installMenu() {
@@ -1528,6 +1559,12 @@ func (a *workspaceState) installMenu() {
 					Label: i18n.T("about.title"),
 					Click: func(_ *mygo.MenuItem, _ *mygo.Window) {
 						a.publish(func() { a.aboutOpen = true })
+					},
+				},
+				{
+					Label: i18n.T("nav.checkUpdate") + "…",
+					Click: func(_ *mygo.MenuItem, _ *mygo.Window) {
+						a.publish(func() { a.openUpdateDialogAndCheck() })
 					},
 				},
 				mygo.Separator(),

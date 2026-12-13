@@ -78,6 +78,7 @@ func TestSettingsCheckUpdate(t *testing.T) {
 
 	// Directly invoke checkForUpdates with simulated result
 	a.updateStatus = "当前已是最新版本"
+	a.sync()
 	tt.Frame()
 	if !tt.HasText("当前已是最新版本") {
 		t.Fatal("expected status update in settings modal")

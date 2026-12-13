@@ -1,0 +1,58 @@
+{
+  "module": "github.com/egoist/mygo",
+  "version": "v1.0.0-beta.11",
+  "files": {
+    "vendor/github.com/egoist/mygo/internal/diff/diff.go": {
+      "original": "02c9897b3d9e7d389d5befcc6b22efcace8e4748e6ddcbaa1bed827a86a6c265",
+      "patched": "a918963ca406d95400e926d7edc75436ad197a92168e6e203df4b5c746ac59bf"
+    },
+    "vendor/github.com/egoist/mygo/internal/diff/histogram.go": {
+      "original": "371edd666286ae1462b784afce313ebda1a320b89198cab27570aa6c179be103",
+      "patched": "5217edd819946faf5005760001d188d5b2c8ed79351f74e489a7613cf4543397"
+    },
+    "vendor/github.com/egoist/mygo/internal/diff/myers.go": {
+      "original": "4eeb71e35e82a815b9ace58dc3fb97060e425c05039d137bf8965fb08fd8f4b9",
+      "patched": "859b736b22e3a87e937f8793360e94e17649dd3a5db42fdf137360103f210798"
+    },
+    "vendor/github.com/egoist/mygo/internal/diff/compact.go": {
+      "original": "9064592e30252349b853b4505cf25e80a2fa104603a9c58b6fa61f15d17ac734",
+      "patched": "76f3ad3073903068b56e794e5ff557719286d3d35f90cdd46e4527b91ef3b1ff"
+    },
+    "vendor/github.com/egoist/mygo/internal/diff/context.go": {
+      "original": null,
+      "patched": "bfc32fef02249656785b6bc74788729c0fda1e64f26d71560e6d2e95d8a7c361"
+    },
+    "vendor/github.com/egoist/mygo/ui/editor/diffview.go": {
+      "original": "5b672419695dbdf277598b53465ca652dfb227c70224d7f3b7be6578e91b99d8",
+      "patched": "fbd5d804ebc5441cb1372230b51df55c9b272750fdc7574ebea8b14f96df9942"
+    },
+    "vendor/github.com/egoist/mygo/ui/editor/diffbridge.go": {
+      "original": "a898d54da673988bacbab4beecf958f883620537d6b47699fb03114992a79e55",
+      "patched": "b25ab3bf62c23c3e43f3210e2b8c6a56d638e6d9610bdd482841f062cf59e598"
+    },
+    "vendor/github.com/egoist/mygo/ui/editor/diffmodel.go": {
+      "original": "5c7dd4b9a6f3880b72d2b5256a8d3a8c83beee5ef567f48caea4d553172c19ae",
+      "patched": "c523a5af30bcf030eb294a575df2556e8211c2d9f8cdf4e1be87d0c4f45d001f"
+    },
+    "vendor/github.com/egoist/mygo/ui/editor/difflayout.go": {
+      "original": "ad526343034e994ef57ee9ce2fb35251d5bce54d9d8761fb64585fea1a394953",
+      "patched": "2301f33eabb41386a81a4ece645104e3f749e121c73f4b6de9b8b81e91769581"
+    },
+    "vendor/github.com/egoist/mygo/ui/editor/diffmount.go": {
+      "original": "59920b3bbdc3cd1bc5cc9d1af1deac90de28fd40044d0200375ffcb4886d0211",
+      "patched": "64e8ebb805c80cafae08970e6a0c73b53d2c473e7cc7705d49fe33ffe1e2504a"
+    },
+    "vendor/github.com/egoist/mygo/ui/editor/comparison.go": {
+      "original": null,
+      "patched": "d1ca1dfcfd5040668a35ed5c08dd9906e9b6e29b7725bf9cd695e6a5f43bbe80"
+    },
+    "vendor/github.com/egoist/mygo/ui/editor/patch.go": {
+      "original": "084599fb1c0e483caa7a4824937ac5ebe090418d88b1036b0251545d81bb2d49",
+      "patched": "3206f6c65fafad4adc320a6dd33f2461da0118fc60bd8769fd7acbd81a1f5778"
+    },
+    "vendor/github.com/egoist/mygo/ui/editor/comparison_rules.go": {
+      "original": null,
+      "patched": "215c2f4c26e56278613130bd613a630615af86944641dae179ad93975c7bb182"
+    }
+  }
+}

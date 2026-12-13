@@ -145,7 +145,7 @@ func TestUITesterDropTarget(t *testing.T) {
 
 	// Verify empty view accepts dropped files
 	// Drop in center of window where modeEmptyView is located (e.g. 600, 400)
-	taken := tt.DropFiles(600, 400, f1, f2)
+	taken := tt.DropFiles(ui.Point{X: 600, Y: 400}, f1, f2)
 	if !taken {
 		t.Fatal("empty view should take dropped files")
 	}

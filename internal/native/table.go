@@ -6,8 +6,8 @@ import (
 	"strconv"
 	"strings"
 
+	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
-	"github.com/oneo-me/onevra/source/components"
 	"gocompare/internal/i18n"
 	"gocompare/internal/table"
 )
@@ -119,84 +119,80 @@ func formatCellCoord(key string, col int) string {
 	return i18n.TArgs("table.cellKey", displayKey(key), col+1, colLetter)
 }
 
-func (a *workspaceState) tableView(c *ui.Context) {
-	t := c.Theme()
-	pal := paletteFor(t)
+func (a *workspaceState) tableView() {
+	ui.Dynamic(func() {
+		_ = a.rev.Get()
+		a.tableViewContent()
+	})
+}
 
-	ui.Row(c).Height(36).Padding(0, 16).Gap(8).AlignItems(ui.Center).Background(pal.cardBg).BorderWidth(0, 0, 1, 0).BorderColor(pal.cardBorder).Children(func() {
-		ui.Icon(c, iconTable).Size(13, 13).TextColor(pal.baseAccent)
-		ui.Text(c, i18n.T("mode.table")).FontSize(11).Bold()
+func (a *workspaceState) tableViewContent() {
+	ui.Row().Style(styleSubHeaderRow).Children(func() {
+		ui.Icon(iconTable).Style(s.Size(13, 13), s.TextColor(palTokens.baseAccent))
+		ui.Text(i18n.T("mode.table")).Style(s.FontSize(11), s.FontWeight(s.Bold))
 		if a.tableReady {
 			if len(a.tableDiffs) == 0 {
-				statusPill(c, i18n.T("table.same"), pal.sameFg, pal.sameBg)
+				statusPill(i18n.T("table.same"), palTokens.sameFg, palTokens.sameBg)
 			} else {
-				statusPill(c, i18n.TArgs("table.diffCount", len(a.tableDiffs)), pal.diffFg, pal.diffBg)
+				statusPill(i18n.TArgs("table.diffCount", len(a.tableDiffs)), palTokens.diffFg, palTokens.diffBg)
 			}
 		}
 	})
 
 	if !a.tableReady {
 		if a.err == "" {
-			a.modeEmptyView(c, pal, kindTable)
+			a.modeEmptyView(kindTable)
 		}
 		return
 	}
 
-	ui.Column(c).Grow(1).FillWidth().Padding(14, 16).Gap(12).Children(func() {
+	ui.Column().Style(s.Grow(1), s.Width(s.Fill), s.Padding(14, 16), s.Gap(12), s.Overflow(s.Scroll)).Children(func() {
 		// 状态概览卡片
-		ui.Row(c).FillWidth().Padding(10, 14).Gap(12).Radius(8).AlignItems(ui.Center).Background(pal.cardBg).Border(1, pal.cardBorder).Children(func() {
-			ui.Text(c, i18n.TArgs("table.sheetCount", len(a.tableSheets[0]), len(a.tableSheets[1]))).FontSize(12)
-			ui.Box(c).Grow(1)
+		ui.Row().Style(s.Width(s.Fill), s.Padding(10, 14), s.Gap(12), s.Align(s.Center), styleCard).Children(func() {
+			ui.Text(i18n.TArgs("table.sheetCount", len(a.tableSheets[0]), len(a.tableSheets[1]))).Style(s.FontSize(12))
+			ui.Box().Style(s.Grow(1))
 			if len(a.tableDiffs) == 0 {
-				ui.Text(c, i18n.T("table.same")).FontSize(12).TextColor(pal.sameFg).Bold()
+				ui.Text(i18n.T("table.same")).Style(s.FontSize(12), s.TextColor(palTokens.sameFg), s.FontWeight(s.Bold))
 			} else {
-				ui.Text(c, i18n.TArgs("table.diffCount", len(a.tableDiffs))).FontSize(12).TextColor(pal.diffFg).Bold()
+				ui.Text(i18n.TArgs("table.diffCount", len(a.tableDiffs))).Style(s.FontSize(12), s.TextColor(palTokens.diffFg), s.FontWeight(s.Bold))
 			}
 		})
 
 		// 工作表标签栏（若存在多张工作表）
 		tabs := collectSheetTabs(a.tableSheets, a.tableDiffs)
 		if len(tabs) > 1 {
-			ui.Row(c).FillWidth().Gap(6).AlignItems(ui.Center).Children(func() {
-				// 全部工作表 Tab
+			ui.Row().Style(s.Width(s.Fill), s.Gap(6), s.Align(s.Center), s.Wrap(true)).Children(func() {
 				allActive := a.tableSelectedSheet == ""
-				allBg := pal.cardBg
-				allBorder := pal.cardBorder
-				allFg := t.Text
+				allBg, allBorder, allFg := palTokens.cardBg, palTokens.cardBorder, s.Palette.Text
 				if allActive {
-					allBg = pal.baseAccent
-					allBorder = pal.baseAccent
-					allFg = t.AccentText
+					allBg, allBorder, allFg = palTokens.baseAccent, palTokens.baseAccent, s.Palette.AccentText
 				}
-				ui.Row(c).Padding(4, 10).Radius(6).AlignItems(ui.Center).Background(allBg).Border(1, allBorder).OnClick(func() {
+				ui.Row().Style(s.Padding(4, 10), s.Radius(6), s.Align(s.Center), s.Background(allBg), borderAttr(1, allBorder), s.Cursor(s.CursorPointer)).OnClick(func() {
 					a.tableSelectedSheet = ""
 					a.tablePage = 0
+					a.bump()
 				}).Children(func() {
-					ui.Text(c, i18n.TArgs("table.allSheets", len(a.tableDiffs))).FontSize(11).Bold().TextColor(allFg)
+					ui.Text(i18n.TArgs("table.allSheets", len(a.tableDiffs))).Style(s.FontSize(11), s.FontWeight(s.Bold), s.TextColor(allFg))
 				})
 
-				// 各 Sheet Tab
 				for _, tab := range tabs {
 					tabName := tab.name
 					isActive := a.tableSelectedSheet == tabName
-					tabBg := pal.cardBg
-					tabBorder := pal.cardBorder
-					tabFg := t.Text
+					tabBg, tabBorder, tabFg := palTokens.cardBg, palTokens.cardBorder, s.Palette.Text
 					if isActive {
-						tabBg = pal.baseAccent
-						tabBorder = pal.baseAccent
-						tabFg = t.AccentText
+						tabBg, tabBorder, tabFg = palTokens.baseAccent, palTokens.baseAccent, s.Palette.AccentText
 					}
 					tabItem := tab
-					ui.Row(c).Padding(4, 10).Gap(6).Radius(6).AlignItems(ui.Center).Background(tabBg).Border(1, tabBorder).OnClick(func() {
+					ui.Row().Style(s.Padding(4, 10), s.Gap(6), s.Radius(6), s.Align(s.Center), s.Background(tabBg), borderAttr(1, tabBorder), s.Cursor(s.CursorPointer)).OnClick(func() {
 						a.tableSelectedSheet = tabName
 						a.tablePage = 0
+						a.bump()
 					}).Children(func() {
-						ui.Text(c, tabName).FontSize(11).Bold().TextColor(tabFg)
+						ui.Text(tabName).Style(s.FontSize(11), s.FontWeight(s.Bold), s.TextColor(tabFg))
 						if tabItem.diffCount == 0 {
-							statusPill(c, i18n.T("table.sheetNoDiff"), pal.sameFg, pal.sameBg)
+							statusPill(i18n.T("table.sheetNoDiff"), palTokens.sameFg, palTokens.sameBg)
 						} else {
-							statusPill(c, strconv.Itoa(tabItem.diffCount), pal.diffFg, pal.diffBg)
+							statusPill(strconv.Itoa(tabItem.diffCount), palTokens.diffFg, palTokens.diffBg)
 						}
 					})
 				}
@@ -211,26 +207,24 @@ func (a *workspaceState) tableView(c *ui.Context) {
 			}
 		}
 
-		// 分页计算
 		totalCount := len(filtered)
 		start, end, totalPages := pageRange(&a.tablePage, totalCount, 50)
 
-		// 差异明细列表与分页控件
 		if totalCount > 0 {
-			ui.Column(c).Grow(1).FillWidth().Padding(10, 12).Gap(8).Radius(8).Background(pal.cardBg).Border(1, pal.cardBorder).Children(func() {
-				ui.Row(c).FillWidth().Children(func() {
-					ui.Text(c, i18n.T("table.details")).FontSize(11).Bold().TextColor(t.TextMuted)
-					ui.Box(c).Grow(1)
+			ui.Column().Style(s.Grow(1), s.Width(s.Fill), s.Padding(10, 12), s.Gap(8), styleCard).Children(func() {
+				ui.Row().Style(s.Width(s.Fill)).Children(func() {
+					ui.Text(i18n.T("table.details")).Style(s.FontSize(11), s.FontWeight(s.Bold), s.TextColor(s.Palette.TextMuted))
+					ui.Box().Style(s.Grow(1))
 					if totalPages > 1 {
-						ui.Text(c, i18n.TArgs("table.pageInfo", a.tablePage+1, totalPages, totalCount)).FontSize(11).TextColor(t.TextMuted)
+						ui.Text(i18n.TArgs("table.pageInfo", a.tablePage+1, totalPages, totalCount)).Style(s.FontSize(11), s.TextColor(s.Palette.TextMuted))
 					}
 				})
 
 				for i := start; i < end; i++ {
-					a.renderDiffCard(c, filtered[i], pal, t)
+					a.renderDiffCard(filtered[i])
 				}
 
-				renderPageNav(c, &a.tablePage, totalPages)
+				a.renderPageNav(&a.tablePage, totalPages)
 			})
 		}
 	})
@@ -249,66 +243,68 @@ func pageRange(page *int, totalCount, pageSize int) (start, end, totalPages int)
 	return start, end, totalPages
 }
 
-func renderPageNav(c *ui.Context, page *int, totalPages int) {
+func (a *workspaceState) renderPageNav(page *int, totalPages int) {
 	if totalPages <= 1 {
 		return
 	}
-	ui.Row(c).FillWidth().Padding(4, 0).Gap(8).Children(func() {
-		ui.Box(c).Grow(1)
+	ui.Row().Style(s.Width(s.Fill), s.Padding(4, 0), s.Gap(8)).Children(func() {
+		ui.Box().Style(s.Grow(1))
 		if *page > 0 {
-			if compactBtn(c, i18n.T("table.pagePrev"), nil, components.ButtonSecondary, false).Clicked() {
+			compactBtn(i18n.T("table.pagePrev"), nil, btnSecondary, false).OnClick(func() {
 				*page--
-			}
+				a.bump()
+			})
 		}
 		if *page < totalPages-1 {
-			if compactBtn(c, i18n.T("table.pageNext"), nil, components.ButtonSecondary, false).Clicked() {
+			compactBtn(i18n.T("table.pageNext"), nil, btnSecondary, false).OnClick(func() {
 				*page++
-			}
+				a.bump()
+			})
 		}
 	})
 }
 
-func (a *workspaceState) renderDiffCard(c *ui.Context, d table.Diff, pal uiPalette, t *ui.Theme) {
-	tagBg, tagFg := pal.diffBg, pal.diffFg
-	ui.Column(c).FillWidth().Padding(8, 10).Gap(6).Radius(6).Background(pal.subtleSurface).Border(1, pal.cardBorder).Children(func() {
-		ui.Row(c).FillWidth().Gap(8).AlignItems(ui.Center).Children(func() {
-			statusPill(c, d.Sheet, pal.baseAccent, pal.baseBg)
+func (a *workspaceState) renderDiffCard(d table.Diff) {
+	tagBg, tagFg := palTokens.diffBg, palTokens.diffFg
+	ui.Column().Style(s.Width(s.Fill), s.Padding(8, 10), s.Gap(6), s.Radius(6), s.Background(palTokens.subtleSurface), borderAttr(1, palTokens.cardBorder)).Children(func() {
+		ui.Row().Style(s.Width(s.Fill), s.Gap(8), s.Align(s.Center)).Children(func() {
+			statusPill(d.Sheet, palTokens.baseAccent, palTokens.baseBg)
 			if d.Kind == "changed" {
-				statusPill(c, formatCellCoord(d.Key, d.Column), tagFg, tagBg)
+				statusPill(formatCellCoord(d.Key, d.Column), tagFg, tagBg)
 			} else {
-				statusPill(c, i18n.T("table.kind."+d.Kind), tagFg, tagBg)
+				statusPill(i18n.T("table.kind."+d.Kind), tagFg, tagBg)
 			}
 		})
 
 		switch d.Kind {
 		case "changed":
-			ui.Row(c).FillWidth().Gap(8).AlignItems(ui.Center).Children(func() {
+			ui.Row().Style(s.Width(s.Fill), s.Gap(8), s.Align(s.Center)).Children(func() {
 				vals := [2]string{d.Left, d.Right}
-				bgs := [2]ui.Color{pal.leftBg, pal.rightBg}
-				accents := [2]ui.Color{pal.leftAccent, pal.rightAccent}
+				bgs := [2]s.Color{palTokens.leftBg, palTokens.rightBg}
+				accents := [2]s.Color{palTokens.leftAccent, palTokens.rightAccent}
 				for side := 0; side < 2; side++ {
 					if side == 1 {
-						ui.Column(c).Shrink(0).Padding(10, 2).Children(func() {
-							ui.Text(c, "≠").FontSize(13).Bold().TextColor(pal.diffFg)
+						ui.Column().Style(s.Shrink(0), s.Padding(10, 2)).Children(func() {
+							ui.Text("≠").Style(s.FontSize(13), s.FontWeight(s.Bold), s.TextColor(palTokens.diffFg))
 						})
 					}
 					v := vals[side]
-					ui.Column(c).Grow(1).Basis(0).Padding(6, 8).Radius(4).Background(bgs[side]).Border(1, accents[side].Alpha(0.20)).Children(func() {
-						ui.Row(c).Gap(6).AlignItems(ui.Center).Children(func() { sideBadge(c, side, pal) })
+					ui.Column().Style(s.Grow(1), s.Basis(0), s.Padding(6, 8), s.Radius(4), s.Background(bgs[side]), borderAttr(1, accents[side].Alpha(0.20))).Children(func() {
+						ui.Row().Style(s.Gap(6), s.Align(s.Center)).Children(func() { sideBadge(side) })
 						if v == "" {
-							ui.Text(c, i18n.T("table.valEmpty")).FontSize(11).TextColor(t.TextMuted)
+							ui.Text(i18n.T("table.valEmpty")).Style(s.FontSize(11), s.TextColor(s.Palette.TextMuted))
 						} else {
-							ui.Text(c, v).FontSize(11).TextColor(t.Text)
+							ui.Text(v).Style(s.FontSize(11), s.TextColor(s.Palette.Text))
 						}
 					})
 				}
 			})
 		case "sheet_left_only":
-			ui.Text(c, i18n.T("table.sheetMissingRight")).FontSize(11).TextColor(pal.leftAccent)
+			ui.Text(i18n.T("table.sheetMissingRight")).Style(s.FontSize(11), s.TextColor(palTokens.leftAccent))
 		case "sheet_right_only":
-			ui.Text(c, i18n.T("table.sheetMissingLeft")).FontSize(11).TextColor(pal.rightAccent)
+			ui.Text(i18n.T("table.sheetMissingLeft")).Style(s.FontSize(11), s.TextColor(palTokens.rightAccent))
 		default:
-			ui.Text(c, displayKey(d.Key)).FontSize(11).TextColor(t.Text)
+			ui.Text(displayKey(d.Key)).Style(s.FontSize(11), s.TextColor(s.Palette.Text))
 		}
 	})
 }

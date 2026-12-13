@@ -5,9 +5,8 @@ go 1.27.3
 tool github.com/egoist/mygo/cmd/mygo
 
 require (
-	github.com/egoist/mygo v0.11.1
+	github.com/egoist/mygo v1.0.0-beta.11
 	github.com/hirochachacha/go-smb2 v1.1.0
-	github.com/oneo-me/onevra/source v0.2026.19
 	github.com/pkg/sftp v1.13.12
 	golang.org/x/crypto v0.59.0
 	golang.org/x/image v0.48.0

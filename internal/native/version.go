@@ -6,6 +6,7 @@ import (
 	"errors"
 	"strings"
 
+	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 	"gocompare/internal/i18n"
 	"gocompare/internal/pever"
@@ -82,118 +83,118 @@ func (a *workspaceState) clearVersion() {
 }
 
 // versionView 只展示已经读到的 FileVersion 或 .reg 差异。实时注册表不在这里读取。
-func (a *workspaceState) versionView(c *ui.Context) {
-	t := c.Theme()
-	pal := paletteFor(t)
+func (a *workspaceState) versionView() {
+	ui.Dynamic(func() {
+		_ = a.rev.Get()
+		ui.Row().Style(styleSubHeaderRow).Children(func() {
+			ui.Icon(iconVersionReg).Style(s.Size(13, 13), s.TextColor(palTokens.baseAccent))
+			ui.Text(i18n.T("version.header")).Style(s.FontSize(11), s.FontWeight(s.Bold))
+			statusPill(i18n.T("version.noLive"), palTokens.sameFg, palTokens.sameBg)
+		})
 
-	ui.Row(c).Height(36).Padding(0, 16).Gap(8).AlignItems(ui.Center).Background(pal.cardBg).BorderWidth(0, 0, 1, 0).BorderColor(pal.cardBorder).Children(func() {
-		ui.Icon(c, iconVersionReg).Size(13, 13).TextColor(pal.baseAccent)
-		ui.Text(c, i18n.T("version.header")).FontSize(11).Bold()
-		statusPill(c, i18n.T("version.noLive"), pal.sameFg, pal.sameBg)
-	})
-
-	if !a.infoReady {
-		if a.err == "" {
-			a.modeEmptyView(c, pal, 5)
-		}
-		return
-	}
-
-	ui.Column(c).Grow(1).FillWidth().Padding(14, 16).Gap(12).Children(func() {
-		if a.infoKind == "pe" {
-			same := a.infoLeft == a.infoRight
-			note := i18n.T("version.different")
-			fg, bg := pal.diffFg, pal.diffBg
-			if same {
-				note = i18n.T("version.same")
-				fg, bg = pal.successFg, pal.successBg
+		if !a.infoReady {
+			if a.err == "" {
+				a.modeEmptyView(kindVersion)
 			}
-			ui.Row(c).Padding(8, 12).Gap(8).Radius(6).AlignItems(ui.Center).Background(bg).Children(func() {
-				ui.Icon(c, iconCheck).Size(14, 14).TextColor(fg)
-				ui.Text(c, note).Bold().FontSize(12).TextColor(fg)
-			})
-			ui.Row(c).FillWidth().Gap(12).Children(func() {
-				verKeys := [2]string{"version.left", "version.right"}
-				verVals := [2]string{a.infoLeft, a.infoRight}
-				peVals := [2]pever.Info{a.infoLeftPE, a.infoRightPE}
-				for side := 0; side < 2; side++ {
-					self, other := peVals[side], peVals[1-side]
-					ui.Column(c).Grow(1).Basis(0).Padding(14, 16).Gap(8).Radius(8).Background(pal.cardBg).Border(1, pal.cardBorder).Children(func() {
-						ui.Row(c).Gap(6).AlignItems(ui.Center).Children(func() {
-							sideBadge(c, side, pal)
-							if self.Architecture != "" {
-								statusPill(c, self.Architecture, pal.baseAccent, pal.baseBg)
-							}
-						})
-						ui.Text(c, i18n.TArgs(verKeys[side], verVals[side])).FontSize(14).Bold()
-						a.peMetaRows(c, pal, self, other)
-					})
+			return
+		}
+
+		ui.Column().Style(s.Grow(1), s.Width(s.Fill), s.Padding(14, 16), s.Gap(12), s.Overflow(s.Scroll)).Children(func() {
+			if a.infoKind == "pe" {
+				same := a.infoLeft == a.infoRight
+				note := i18n.T("version.different")
+				fg, bg := palTokens.diffFg, palTokens.diffBg
+				if same {
+					note = i18n.T("version.same")
+					fg, bg = palTokens.successFg, palTokens.successBg
 				}
-			})
-			return
-		}
-
-		if len(a.infoDiffs) == 0 {
-			ui.Row(c).Padding(10, 14).Gap(8).Radius(6).AlignItems(ui.Center).Background(pal.successBg).Children(func() {
-				ui.Icon(c, iconCheck).Size(14, 14).TextColor(pal.successFg)
-				ui.Text(c, i18n.T("version.regSame")).Bold().FontSize(13).TextColor(pal.successFg)
-			})
-			return
-		}
-
-		totalCount := len(a.infoDiffs)
-		start, end, totalPages := pageRange(&a.infoRegPage, totalCount, 50)
-
-		ui.Column(c).FillWidth().Padding(12, 14).Gap(6).Radius(8).Background(pal.cardBg).Border(1, pal.cardBorder).Children(func() {
-			if totalPages > 1 {
-				ui.Row(c).FillWidth().Children(func() {
-					ui.Box(c).Grow(1)
-					ui.Text(c, i18n.TArgs("table.pageInfo", a.infoRegPage+1, totalPages, totalCount)).FontSize(11).TextColor(t.TextMuted)
+				ui.Row().Style(s.Padding(8, 12), s.Gap(8), s.Radius(6), s.Align(s.Center), s.Background(bg)).Children(func() {
+					ui.Icon(iconCheck).Style(s.Size(14, 14), s.TextColor(fg))
+					ui.Text(note).Style(s.FontWeight(s.Bold), s.FontSize(12), s.TextColor(fg))
 				})
-			}
-			for i := start; i < end; i++ {
-				line := a.infoDiffs[i]
-				kind := ""
-				if i < len(a.infoRegDiffs) {
-					kind = a.infoRegDiffs[i].Kind
-				}
-				ui.Row(c).FillWidth().Padding(6, 10).Gap(6).Radius(5).AlignItems(ui.Center).Background(pal.diffBg).Children(func() {
-					ui.Icon(c, iconAlert).Size(13, 13).TextColor(pal.diffFg)
-					ui.Text(c, i18n.TArgs("version.diffLine", line)).Grow(1).FontSize(12).TextColor(pal.diffFg)
-					if kind != "" {
-						kFg, kBg := pal.diffFg, pal.cardBg
-						if kind == "left_only" {
-							kFg, kBg = pal.leftAccent, pal.leftBg
-						} else if kind == "right_only" {
-							kFg, kBg = pal.rightAccent, pal.rightBg
-						}
-						statusPill(c, i18n.T("version.kind."+kind), kFg, kBg)
+				ui.Row().Style(s.Width(s.Fill), s.Gap(12)).Children(func() {
+					verKeys := [2]string{"version.left", "version.right"}
+					verVals := [2]string{a.infoLeft, a.infoRight}
+					peVals := [2]pever.Info{a.infoLeftPE, a.infoRightPE}
+					for side := 0; side < 2; side++ {
+						self, other := peVals[side], peVals[1-side]
+						ui.Column().Style(s.Grow(1), s.Basis(0), s.Padding(14, 16), s.Gap(8), styleCard).Children(func() {
+							ui.Row().Style(s.Gap(6), s.Align(s.Center)).Children(func() {
+								sideBadge(side)
+								if self.Architecture != "" {
+									statusPill(self.Architecture, palTokens.baseAccent, palTokens.baseBg)
+								}
+							})
+							ui.Text(i18n.TArgs(verKeys[side], verVals[side])).Style(s.FontSize(14), s.FontWeight(s.Bold))
+							a.peMetaRows(self, other)
+						})
 					}
 				})
+				return
 			}
-			renderPageNav(c, &a.infoRegPage, totalPages)
+
+			if len(a.infoDiffs) == 0 {
+				ui.Row().Style(s.Padding(10, 14), s.Gap(8), s.Radius(6), s.Align(s.Center), s.Background(palTokens.successBg)).Children(func() {
+					ui.Icon(iconCheck).Style(s.Size(14, 14), s.TextColor(palTokens.successFg))
+					ui.Text(i18n.T("version.regSame")).Style(s.FontWeight(s.Bold), s.FontSize(13), s.TextColor(palTokens.successFg))
+				})
+				return
+			}
+
+			totalCount := len(a.infoDiffs)
+			start, end, totalPages := pageRange(&a.infoRegPage, totalCount, 50)
+
+			ui.Column().Style(s.Width(s.Fill), s.Padding(12, 14), s.Gap(6), styleCard).Children(func() {
+				if totalPages > 1 {
+					ui.Row().Style(s.Width(s.Fill)).Children(func() {
+						ui.Box().Style(s.Grow(1))
+						ui.Text(i18n.TArgs("table.pageInfo", a.infoRegPage+1, totalPages, totalCount)).Style(s.FontSize(11), s.TextColor(s.Palette.TextMuted))
+					})
+				}
+				for i := start; i < end; i++ {
+					line := a.infoDiffs[i]
+					kind := ""
+					if i < len(a.infoRegDiffs) {
+						kind = a.infoRegDiffs[i].Kind
+					}
+					ui.Row().Style(s.Width(s.Fill), s.Padding(6, 10), s.Gap(6), s.Radius(5), s.Align(s.Center), s.Background(palTokens.diffBg)).Children(func() {
+						ui.Icon(iconAlert).Style(s.Size(13, 13), s.TextColor(palTokens.diffFg))
+						ui.Text(i18n.TArgs("version.diffLine", line)).Style(s.Grow(1), s.FontSize(12), s.TextColor(palTokens.diffFg))
+						if kind != "" {
+							kFg, kBg := palTokens.diffFg, palTokens.cardBg
+							if kind == "left_only" {
+								kFg, kBg = palTokens.leftAccent, palTokens.leftBg
+							} else if kind == "right_only" {
+								kFg, kBg = palTokens.rightAccent, palTokens.rightBg
+							}
+							statusPill(i18n.T("version.kind."+kind), kFg, kBg)
+						}
+					})
+				}
+				a.renderPageNav(&a.infoRegPage, totalPages)
+			})
 		})
 	})
 }
 
-func (a *workspaceState) peMetaRows(c *ui.Context, pal uiPalette, self, other pever.Info) {
+func (a *workspaceState) peMetaRows(self, other pever.Info) {
 	if self.Architecture != "" || other.Architecture != "" {
-		a.mediaFieldRow(c, pal, i18n.TArgs("version.arch", self.Architecture), self.Architecture != other.Architecture)
+		a.mediaFieldRow(i18n.TArgs("version.arch", self.Architecture), self.Architecture != other.Architecture)
 	}
 	if self.ProductName != "" || other.ProductName != "" {
-		a.mediaFieldRow(c, pal, i18n.TArgs("version.productName", self.ProductName), self.ProductName != other.ProductName)
+		a.mediaFieldRow(i18n.TArgs("version.productName", self.ProductName), self.ProductName != other.ProductName)
 	}
 	if self.FileDescription != "" || other.FileDescription != "" {
-		a.mediaFieldRow(c, pal, i18n.TArgs("version.fileDesc", self.FileDescription), self.FileDescription != other.FileDescription)
+		a.mediaFieldRow(i18n.TArgs("version.fileDesc", self.FileDescription), self.FileDescription != other.FileDescription)
 	}
 	if self.CompanyName != "" || other.CompanyName != "" {
-		a.mediaFieldRow(c, pal, i18n.TArgs("version.company", self.CompanyName), self.CompanyName != other.CompanyName)
+		a.mediaFieldRow(i18n.TArgs("version.company", self.CompanyName), self.CompanyName != other.CompanyName)
 	}
 	if self.LegalCopyright != "" || other.LegalCopyright != "" {
-		a.mediaFieldRow(c, pal, i18n.TArgs("version.copyright", self.LegalCopyright), self.LegalCopyright != other.LegalCopyright)
+		a.mediaFieldRow(i18n.TArgs("version.copyright", self.LegalCopyright), self.LegalCopyright != other.LegalCopyright)
 	}
 	if self.SHA256 != "" || other.SHA256 != "" {
-		a.mediaFieldRow(c, pal, i18n.TArgs("version.sha256", self.SHA256, self.Size), self.SHA256 != other.SHA256 || self.Size != other.Size)
+		a.mediaFieldRow(i18n.TArgs("version.sha256", self.SHA256, self.Size), self.SHA256 != other.SHA256 || self.Size != other.Size)
 	}
 }
 

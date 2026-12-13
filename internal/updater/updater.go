@@ -1,14 +1,21 @@
-// Package updater 提供 GoCompare 的版本检查与更新发现功能。
+// Package updater 提供 GoCompare 的版本检查、更新发现、安装包下载与 SHA-256 校验功能。
 package updater
 
 import (
+	"bufio"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"net/url"
+	"os"
 	"path"
+	"path/filepath"
 	"runtime"
 	"strconv"
 	"strings"
@@ -18,8 +25,14 @@ import (
 // DefaultReleaseURL 是 GitHub 最新发布的默认查询地址。
 const DefaultReleaseURL = "https://api.github.com/repos/jhzhang09/gocompare/releases/latest"
 
-// MaxResponseBytes 限制单次响应读取上限为 1 MiB。
+// DefaultReleasesListURL 是 GitHub 发布列表的默认查询地址（用于接收预发布版本）。
+const DefaultReleasesListURL = "https://api.github.com/repos/jhzhang09/gocompare/releases?per_page=10"
+
+// MaxResponseBytes 限制单次元数据响应读取上限为 1 MiB。
 const MaxResponseBytes = 1 << 20
+
+// MaxDownloadBytes 限制单次安装包下载上限为 512 MiB。
+const MaxDownloadBytes = 512 << 20
 
 // Release 代表远程发布的元数据。
 type Release struct {
@@ -27,6 +40,8 @@ type Release struct {
 	Name        string    `json:"name"`
 	Body        string    `json:"body"`
 	HTMLURL     string    `json:"html_url"`
+	Draft       bool      `json:"draft"`
+	Prerelease  bool      `json:"prerelease"`
 	PublishedAt time.Time `json:"published_at"`
 	Assets      []Asset   `json:"assets"`
 }
@@ -44,6 +59,9 @@ type CheckResult struct {
 	LatestVersion  string   `json:"latest_version"`
 	HasUpdate      bool     `json:"has_update"`
 	DownloadURL    string   `json:"download_url"`
+	AssetName      string   `json:"asset_name,omitempty"`
+	AssetSize      int64    `json:"asset_size,omitempty"`
+	ChecksumsURL   string   `json:"checksums_url,omitempty"`
 	ReleaseNotes   string   `json:"release_notes"`
 	Release        *Release `json:"release,omitempty"`
 }
@@ -61,8 +79,20 @@ const (
 // Check 查询远程发布地址，并与当前版本进行对比；下载地址按 product 选择对应产物。
 // 若 apiURL 为空，则默认使用 DefaultReleaseURL。
 func Check(ctx context.Context, apiURL string, currentVersion string, product Product) (*CheckResult, error) {
+	return CheckAll(ctx, apiURL, currentVersion, product, false)
+}
+
+// CheckAll 查询远程发布地址；当 includePrereleases 为真且使用默认地址时，
+// 会从发布列表中选择最高的非草稿语义化版本（含预发布版本）。
+func CheckAll(ctx context.Context, apiURL string, currentVersion string, product Product, includePrereleases bool) (*CheckResult, error) {
+	useList := false
 	if apiURL == "" {
-		apiURL = DefaultReleaseURL
+		if includePrereleases {
+			apiURL = DefaultReleasesListURL
+			useList = true
+		} else {
+			apiURL = DefaultReleaseURL
+		}
 	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, apiURL, nil)
 	if err != nil {
@@ -71,7 +101,7 @@ func Check(ctx context.Context, apiURL string, currentVersion string, product Pr
 	req.Header.Set("User-Agent", "GoCompare/"+currentVersion)
 	req.Header.Set("Accept", "application/vnd.github.v3+json")
 
-	client := &http.Client{Timeout: 10 * time.Second}
+	client := &http.Client{Timeout: 15 * time.Second}
 	resp, err := client.Do(req)
 	if err != nil {
 		return nil, fmt.Errorf("fetch update info: %w", err)
@@ -88,10 +118,48 @@ func Check(ctx context.Context, apiURL string, currentVersion string, product Pr
 	}
 
 	var rel Release
-	if err := json.Unmarshal(data, &rel); err != nil {
-		return nil, fmt.Errorf("parse release JSON: %w", err)
+	trimmed := strings.TrimSpace(string(data))
+	if useList || strings.HasPrefix(trimmed, "[") {
+		var list []Release
+		if err := json.Unmarshal(data, &list); err != nil {
+			return nil, fmt.Errorf("parse releases JSON: %w", err)
+		}
+		best, ok := pickHighestRelease(list, includePrereleases)
+		if !ok {
+			return &CheckResult{CurrentVersion: currentVersion, LatestVersion: currentVersion}, nil
+		}
+		rel = best
+	} else {
+		if err := json.Unmarshal(data, &rel); err != nil {
+			return nil, fmt.Errorf("parse release JSON: %w", err)
+		}
 	}
 
+	return buildCheckResult(&rel, currentVersion, product), nil
+}
+
+func pickHighestRelease(list []Release, includePrereleases bool) (Release, bool) {
+	var best Release
+	found := false
+	for _, r := range list {
+		if r.Draft {
+			continue
+		}
+		if r.Prerelease && !includePrereleases {
+			continue
+		}
+		if _, _, ok := parseSemver(r.TagName); !ok {
+			continue
+		}
+		if !found || IsNewer(r.TagName, best.TagName) {
+			best = r
+			found = true
+		}
+	}
+	return best, found
+}
+
+func buildCheckResult(rel *Release, currentVersion string, product Product) *CheckResult {
 	hasUpdate := IsNewer(rel.TagName, currentVersion)
 	res := &CheckResult{
 		CurrentVersion: currentVersion,
@@ -99,15 +167,19 @@ func Check(ctx context.Context, apiURL string, currentVersion string, product Pr
 		HasUpdate:      hasUpdate,
 		DownloadURL:    httpsOnly(rel.HTMLURL),
 		ReleaseNotes:   rel.Body,
-		Release:        &rel,
+		Release:        rel,
 	}
 
-	// 尝试寻找与当前平台匹配的产物；下载地址只接受 https，避免把服务端返回的任意 scheme 展示给用户。
-	if asset := FindAsset(rel.Assets, runtime.GOOS, runtime.GOARCH, product); asset != nil && httpsOnly(asset.BrowserDownloadURL) != "" {
+	// 尝试寻找与当前平台匹配的产物；下载地址只接受 https（或回环测试地址），避免把服务端返回的任意 scheme 展示给用户。
+	if asset := FindAsset(rel.Assets, runtime.GOOS, runtime.GOARCH, product); asset != nil && safeDownloadURL(asset.BrowserDownloadURL) != "" {
 		res.DownloadURL = asset.BrowserDownloadURL
+		res.AssetName = asset.Name
+		res.AssetSize = asset.Size
 	}
-
-	return res, nil
+	if sumAsset := FindChecksumsAsset(rel.Assets); sumAsset != nil && safeDownloadURL(sumAsset.BrowserDownloadURL) != "" {
+		res.ChecksumsURL = sumAsset.BrowserDownloadURL
+	}
+	return res
 }
 
 func httpsOnly(raw string) string {
@@ -116,6 +188,212 @@ func httpsOnly(raw string) string {
 		return ""
 	}
 	return raw
+}
+
+// safeDownloadURL 允许 https，以及供本地测试使用的 loopback http 地址。
+func safeDownloadURL(raw string) string {
+	u, err := url.Parse(raw)
+	if err != nil || u.Host == "" {
+		return ""
+	}
+	if u.Scheme == "https" {
+		return raw
+	}
+	if u.Scheme == "http" && isLoopbackHost(u.Hostname()) {
+		return raw
+	}
+	return ""
+}
+
+func isLoopbackHost(host string) bool {
+	if strings.EqualFold(host, "localhost") {
+		return true
+	}
+	ip := net.ParseIP(host)
+	return ip != nil && ip.IsLoopback()
+}
+
+// FindChecksumsAsset 在发布产物中查找 SHA256SUMS 校验文件。
+func FindChecksumsAsset(assets []Asset) *Asset {
+	for i := range assets {
+		lower := strings.ToLower(assets[i].Name)
+		if lower == "sha256sums.txt" || lower == "sha256sums" {
+			return &assets[i]
+		}
+	}
+	return nil
+}
+
+// FetchExpectedSHA256 下载校验和文件并提取指定产物名对应的 SHA-256 十六进制摘要。
+func FetchExpectedSHA256(ctx context.Context, checksumsURL, assetName string) (string, error) {
+	if safeDownloadURL(checksumsURL) == "" {
+		return "", errors.New("invalid checksums URL")
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, checksumsURL, nil)
+	if err != nil {
+		return "", err
+	}
+	req.Header.Set("User-Agent", "GoCompare-Updater")
+	client := &http.Client{
+		Timeout: 15 * time.Second,
+		CheckRedirect: func(req *http.Request, via []*http.Request) error {
+			if len(via) >= 10 {
+				return errors.New("too many redirects")
+			}
+			if safeDownloadURL(req.URL.String()) == "" {
+				return errors.New("refused non-HTTPS redirect")
+			}
+			return nil
+		},
+	}
+	resp, err := client.Do(req)
+	if err != nil {
+		return "", err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return "", fmt.Errorf("checksums HTTP %d", resp.StatusCode)
+	}
+	data, err := io.ReadAll(io.LimitReader(resp.Body, MaxResponseBytes))
+	if err != nil {
+		return "", err
+	}
+	return ParseChecksum(string(data), assetName)
+}
+
+// ParseChecksum 从 sha256sum 输出中解析指定文件名对应的 64 位十六进制 SHA-256。
+func ParseChecksum(content, assetName string) (string, error) {
+	want := filepath.Base(assetName)
+	scanner := bufio.NewScanner(strings.NewReader(content))
+	for scanner.Scan() {
+		line := strings.TrimSpace(scanner.Text())
+		if line == "" || strings.HasPrefix(line, "#") {
+			continue
+		}
+		fields := strings.Fields(line)
+		if len(fields) < 2 {
+			continue
+		}
+		hash := strings.ToLower(fields[0])
+		name := strings.TrimPrefix(fields[1], "*")
+		name = filepath.Base(name)
+		if name == want && len(hash) == 64 {
+			if _, err := hex.DecodeString(hash); err == nil {
+				return hash, nil
+			}
+		}
+	}
+	return "", fmt.Errorf("checksum not found for %s", want)
+}
+
+// DownloadAsset 将更新产物安全下载至 destDir/filename，实时汇报进度并在完成后校验 SHA-256。
+func DownloadAsset(ctx context.Context, downloadURL, destDir, filename, expectedSHA256 string, onProgress func(downloaded, total int64)) (string, error) {
+	if safeDownloadURL(downloadURL) == "" {
+		return "", errors.New("refused non-HTTPS download URL")
+	}
+	base := filepath.Base(strings.TrimSpace(filename))
+	if base == "" || base == "." || base == "/" || base == ".." {
+		return "", errors.New("invalid asset filename")
+	}
+	if err := os.MkdirAll(destDir, 0o755); err != nil {
+		return "", fmt.Errorf("create download directory: %w", err)
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, downloadURL, nil)
+	if err != nil {
+		return "", fmt.Errorf("create download request: %w", err)
+	}
+	req.Header.Set("User-Agent", "GoCompare-Updater")
+	client := &http.Client{
+		CheckRedirect: func(req *http.Request, via []*http.Request) error {
+			if len(via) >= 10 {
+				return errors.New("too many redirects")
+			}
+			if safeDownloadURL(req.URL.String()) == "" {
+				return errors.New("refused non-HTTPS redirect")
+			}
+			return nil
+		},
+	}
+	resp, err := client.Do(req)
+	if err != nil {
+		return "", fmt.Errorf("download update: %w", err)
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return "", fmt.Errorf("download HTTP %d", resp.StatusCode)
+	}
+	if resp.ContentLength > MaxDownloadBytes {
+		return "", fmt.Errorf("update asset exceeds %d bytes limit", MaxDownloadBytes)
+	}
+
+	finalPath := filepath.Join(destDir, base)
+	partPath := finalPath + ".part"
+	f, err := os.OpenFile(partPath, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o600)
+	if err != nil {
+		return "", fmt.Errorf("create temp file: %w", err)
+	}
+	cleanup := true
+	defer func() {
+		if cleanup {
+			_ = os.Remove(partPath)
+		}
+	}()
+
+	h := sha256.New()
+	total := resp.ContentLength
+	var downloaded int64
+	buf := make([]byte, 32*1024)
+	lastReport := time.Time{}
+
+	for {
+		if err := ctx.Err(); err != nil {
+			_ = f.Close()
+			return "", err
+		}
+		n, rerr := resp.Body.Read(buf)
+		if n > 0 {
+			downloaded += int64(n)
+			if downloaded > MaxDownloadBytes {
+				_ = f.Close()
+				return "", fmt.Errorf("update asset exceeds %d bytes limit", MaxDownloadBytes)
+			}
+			if _, werr := f.Write(buf[:n]); werr != nil {
+				_ = f.Close()
+				return "", fmt.Errorf("write update file: %w", werr)
+			}
+			_, _ = h.Write(buf[:n])
+			if onProgress != nil && (time.Since(lastReport) >= 50*time.Millisecond || rerr == io.EOF) {
+				lastReport = time.Now()
+				onProgress(downloaded, total)
+			}
+		}
+		if rerr == io.EOF {
+			break
+		}
+		if rerr != nil {
+			_ = f.Close()
+			return "", fmt.Errorf("read update stream: %w", rerr)
+		}
+	}
+	if onProgress != nil {
+		onProgress(downloaded, total)
+	}
+	if err := f.Close(); err != nil {
+		return "", fmt.Errorf("close update file: %w", err)
+	}
+
+	if expected := strings.ToLower(strings.TrimSpace(expectedSHA256)); expected != "" {
+		got := hex.EncodeToString(h.Sum(nil))
+		if got != expected {
+			return "", fmt.Errorf("SHA-256 mismatch: expected %s, got %s", expected, got)
+		}
+	}
+
+	if err := os.Rename(partPath, finalPath); err != nil {
+		return "", fmt.Errorf("finalize update file: %w", err)
+	}
+	cleanup = false
+	return finalPath, nil
 }
 
 // IsNewer 比较远程版本是否严格高于当前版本。

@@ -129,13 +129,16 @@ func TestWorkspacePictureRealImageFitAndModes(t *testing.T) {
 	}
 
 	// 3. Test i18n language switching
+	t.Cleanup(func() { i18n.SetLanguage(i18n.ZhCN) })
 	i18n.SetLanguage(i18n.EnUS)
+	a.sync()
 	tt.Frame()
 	if !tt.HasText("Side by Side") || !tt.HasText("Overlay") || !tt.HasText("Fit Window") {
 		t.Fatalf("expected English i18n labels in picture view, got: %v", tt.Texts())
 	}
 
 	i18n.SetLanguage(i18n.ZhTW)
+	a.sync()
 	tt.Frame()
 	if !tt.HasText("並排") || !tt.HasText("疊加") || !tt.HasText("適應視窗") {
 		t.Fatalf("expected Traditional Chinese i18n labels in picture view, got: %v", tt.Texts())
@@ -143,4 +146,5 @@ func TestWorkspacePictureRealImageFitAndModes(t *testing.T) {
 
 	// Restore ZhCN
 	i18n.SetLanguage(i18n.ZhCN)
+	a.sync()
 }

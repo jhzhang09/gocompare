@@ -3,6 +3,7 @@ package editor
 import (
 	"context"
 	"errors"
+
 	"github.com/egoist/mygo/internal/diff"
 )
 
@@ -71,7 +72,11 @@ func (r Comparison) Hunks() []DiffHunk {
 }
 
 // ComparisonReady 区分“正在计算”和“无差异”。
-func (d *DiffState) ComparisonReady() bool { d.ensure(); return !d.ExternalComparison || d.model.ready }
+func (d *DiffState) ComparisonReady() bool {
+	d.ensure()
+	d.track()
+	return !d.ExternalComparison || d.model.ready
+}
 
 // ApplyComparison 在 UI 线程应用结果，过期版本或其他缓冲区的结果返回 false。
 func (d *DiffState) ApplyComparison(result Comparison) bool {
@@ -91,6 +96,7 @@ func (d *DiffState) ApplyComparison(result Comparison) bool {
 	}
 	m.ready = true
 	m.version++
+	d.update()
 	return true
 }
 
@@ -119,6 +125,7 @@ func (d *DiffState) ApplyHunks(hunks []DiffHunk) bool {
 	m.words = nil
 	m.ready = true
 	m.version++
+	d.update()
 	return true
 }
 

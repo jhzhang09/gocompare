@@ -28,7 +28,7 @@ jobs:
       - run: go test ./...
         env:
           CGO_ENABLED: '0'
-      - run: git apply --reverse --check patches/mygo-v0.11.1-native.patch
+      - run: git apply --reverse --check patches/mygo-v1.0.0-beta.11-native.patch
       - run: go vet ./...
       - run: go tool mygo vet .
   build:
@@ -51,7 +51,7 @@ jobs:
           CGO_ENABLED: '0'
         run: |
           mkdir -p build
-          go build -o build/ ./cmd/gocompare ./cmd/gocompare-cli
+          go build -tags mygo_nowebview -o build/ ./cmd/gocompare ./cmd/gocompare-cli
       - uses: actions/upload-artifact@v7
         with:
           name: gocompare-${{ matrix.os }}-${{ matrix.arch }}

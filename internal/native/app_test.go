@@ -14,7 +14,6 @@ import (
 
 	"github.com/egoist/mygo/ui"
 	"github.com/egoist/mygo/ui/editor"
-	"github.com/oneo-me/onevra/source/components"
 	"gocompare/internal/brand"
 	"gocompare/internal/document"
 	"gocompare/internal/integrate"
@@ -185,9 +184,9 @@ func TestSimultaneousEditing(t *testing.T) {
 func TestDiffEditPolicy(t *testing.T) {
 	for _, allow := range []bool{false, true} {
 		d := editor.DiffState{Old: editor.NewBuffer("left"), New: editor.NewBuffer("right"), Editable: true, OldEditable: allow}
-		tt := ui.NewTester(func(c *ui.Context) { editor.DiffView(c, &d).Fill() }, 800, 400)
+		tt := ui.NewTester(func() { editor.DiffView(&d).Style(styleFill) }, 800, 400)
 		tt.Frame()
-		tt.ClickAt(90, 12)
+		tt.ClickAt(ui.Point{X: 90, Y: 12})
 		tt.Key(ui.Cmd, ui.KeyA)
 		tt.Type("changed")
 		expected := "left"
@@ -217,7 +216,7 @@ func TestDiffEditPolicy(t *testing.T) {
 
 func TestDualEditAcrossAlignmentChanges(t *testing.T) {
 	d := editor.DiffState{Old: editor.NewBuffer("header\nleft\ntail\n"), New: editor.NewBuffer("header\nright\ntail\n"), Editable: true, OldEditable: true, ExpandUnchanged: true, Wrap: true}
-	tt := ui.NewTester(func(c *ui.Context) { editor.DiffView(c, &d).Fill() }, 800, 400)
+	tt := ui.NewTester(func() { editor.DiffView(&d).Style(styleFill) }, 800, 400)
 	tt.Frame()
 	for side, label := range []string{"Old text", "New text"} {
 		content := "共同标题\n" + strings.Repeat("很长的中文内容和 emoji 🙂 ", 40) + "\n新增一行\n共同结尾\n"
@@ -552,7 +551,7 @@ func TestThreeColumnMergeScrollsTogether(t *testing.T) {
 	if tt.HasText("左侧第301行 left-300") {
 		t.Fatal("off-screen alignment row was built")
 	}
-	a.mergeAlign.ScrollTo(300, ui.Start)
+	a.mergeScrollTo(300)
 	tt.Frame()
 	baseCell, okB := tt.Find("基准第301行 b300")
 	leftCell, okL := tt.Find("左侧第301行 left-300")
@@ -1026,9 +1025,11 @@ func TestSyntaxInlineAndDetectedText(t *testing.T) {
 	}
 	// 先切到无行内高亮并完成一次重算，再切回默认行内模式。两次画面的状态文字相同，像素差只来自行内高亮。
 	a.diff.Inline = editor.DiffInlineNone
+	a.diff.Refresh()
 	tt.Frame()
 	off := cloneRGBA(tt.Image())
 	a.diff.Inline = editor.DiffInlineWordAlt
+	a.diff.Refresh()
 	tt.Frame()
 	leftN, leftW, leftH := diffSpan(tt.Image(), off, 0, off.Bounds().Dx()/2)
 	rightN, rightW, rightH := diffSpan(tt.Image(), off, off.Bounds().Dx()/2, off.Bounds().Dx())
@@ -1213,44 +1214,7 @@ func TestModeSwitchingClick(t *testing.T) {
 	a.compareLaunch = func(fn func()) {
 		pending = append(pending, fn)
 	}
-	opts := a.shellOptions()
-	shellView := func(c *ui.Context) {
-		if opts.Theme != nil {
-			c.SetTheme(opts.Theme(c))
-		}
-		components.WithDialogWindowDrag(c, 48, func() {
-			root := ui.Column(c).Fill().Clip()
-			leftProgress := root.Animate("left", 1, 0)
-			_ = leftProgress
-			root.Children(func() {
-				ui.Column(c).Key(false).Fill().Clip().Children(func() {
-					ui.Row(c).Fill().Children(func() {
-						ui.Column(c).Key("left").Width(168).Shrink(0).FillHeight().Clip().Children(func() {
-							ui.Column(c).Width(168).Shrink(0).FillHeight().Children(func() {
-								ui.Column(c).FillWidth().Grow(1).MinHeight(0).Clip().Children(func() {
-									opts.Left(c)
-								})
-							})
-						})
-						ui.Column(c).Key("content").Grow(1).MinWidth(0).FillHeight().Clip().Children(func() {
-							ui.Column(c).Fill().Children(func() {
-								opts.Content(c)
-							})
-						})
-					})
-				})
-				ui.Row(c).Key("header").Absolute().Top(0).Left(0).Right(0).Height(48).
-					AlignItems(ui.Center).Padding(6, 8, 6, 8).
-					DragWindow().Children(func() {
-					ui.Row(c).Grow(1).MinWidth(0).FillHeight().Clip().Padding(0, 8, 0, 128).Children(func() {
-						opts.ContentTitle(c)
-					})
-				})
-			})
-		})
-		components.Toasts(c, components.ToastOptions{Inset: 48})
-	}
-	tt := ui.NewTester(shellView, 1380, 880)
+	tt := ui.NewTester(a.shellView, 1380, 880)
 	drain := func() {
 		tt.Frame()
 		for len(pending) > 0 {
@@ -1259,7 +1223,7 @@ func TestModeSwitchingClick(t *testing.T) {
 			fn()
 			tt.Frame()
 		}
-		for i := 0; i < 10 && tt.FramePending(); i++ {
+		for i := 0; i < 10 && tt.Animating(); i++ {
 			tt.Advance(50 * time.Millisecond)
 			tt.Frame()
 		}

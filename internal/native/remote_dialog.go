@@ -10,20 +10,18 @@ import (
 	"time"
 
 	"github.com/egoist/mygo"
+	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
-	"github.com/oneo-me/onevra/source/components"
 	"gocompare/internal/config"
 	"gocompare/internal/i18n"
 	"gocompare/internal/remote"
 )
 
-// listTimeout 限制一次连接加列目录；浏览时每进一层目录都会重新连接。
 const listTimeout = 30 * time.Second
 
-// remoteProtocol 是连接对话框里可浏览的协议；S3、Dropbox 等仍可在路径框直接输入地址。
 type remoteProtocol struct {
 	scheme string
-	key    string // i18n 键
+	key    string
 }
 
 var remoteProtocols = []remoteProtocol{
@@ -35,15 +33,13 @@ var remoteProtocols = []remoteProtocol{
 	{"webdav+https", "remote.proto.webdavs"},
 }
 
-// remoteDialog 是"连接远程文件"对话框：第一步填写连接信息，第二步浏览并选择文件。
 type remoteDialog struct {
-	side   int
-	opened bool
-	browse bool
-	// pickDir 为真时选择的是目录（目录比较），否则选择文件。
+	side    int
+	opened  bool
+	browse  bool
 	pickDir bool
 
-	protocol   string // 当前协议的显示名
+	protocol   string
 	host       string
 	port       string
 	user       string
@@ -57,21 +53,76 @@ type remoteDialog struct {
 	sshChoice string
 	recents   []config.RemoteBookmark
 
-	ep  remote.Endpoint // 连接成功后固定下来的端点
-	dir string
-	// dirFor 记录 dir 属于哪个连接（Endpoint.Key）。表单改成别的主机或用户后，
-	// 旧目录在新服务器上没有意义，连接时改从起始目录开始。
+	ep       remote.Endpoint
+	dir      string
 	dirFor   string
 	entries  []remote.Entry
-	list     ui.ListState
-	selected string // 选中文件的完整路径
-	manual   string // 手动输入的路径，浏览不可用时使用
+	selected string
+	manual   string
 	noList   bool
 
 	loading bool
 	err     string
 	gen     uint64
 	cancel  context.CancelFunc
+
+	// MyGo 1.0 signals
+	sigsReady     bool
+	rev           *ui.Signal[uint64]
+	openedSig     *ui.Signal[bool]
+	protoSig      *ui.Signal[string]
+	sshChoiceSig  *ui.Signal[string]
+	hostSig       *ui.Signal[string]
+	portSig       *ui.Signal[string]
+	userSig       *ui.Signal[string]
+	domainSig     *ui.Signal[string]
+	shareSig      *ui.Signal[string]
+	passSig       *ui.Signal[string]
+	identitySig   *ui.Signal[string]
+	passphraseSig *ui.Signal[string]
+	manualSig     *ui.Signal[string]
+}
+
+func (d *remoteDialog) ensureSignals() {
+	if d.sigsReady {
+		return
+	}
+	d.sigsReady = true
+	d.rev = ui.NewSignal[uint64](1)
+	d.openedSig = ui.NewSignal(d.opened)
+	d.protoSig = ui.NewSignal(d.protocol)
+	if d.sshChoice == "" {
+		d.sshChoice = i18n.T("remote.sshConfigNone")
+	}
+	d.sshChoiceSig = ui.NewSignal(d.sshChoice)
+	d.hostSig = ui.NewSignal(d.host)
+	d.portSig = ui.NewSignal(d.port)
+	d.userSig = ui.NewSignal(d.user)
+	d.domainSig = ui.NewSignal(d.domain)
+	d.shareSig = ui.NewSignal(d.share)
+	d.passSig = ui.NewSignal(d.password)
+	d.identitySig = ui.NewSignal(d.identity)
+	d.passphraseSig = ui.NewSignal(d.passphrase)
+	d.manualSig = ui.NewSignal(d.manual)
+}
+
+func (d *remoteDialog) sync() {
+	if !d.sigsReady {
+		return
+	}
+	d.openedSig.Set(d.opened)
+	d.protoSig.Set(d.protocol)
+	d.sshChoiceSig.Set(d.sshChoice)
+	d.hostSig.Set(d.host)
+	d.portSig.Set(d.port)
+	d.userSig.Set(d.user)
+	d.domainSig.Set(d.domain)
+	d.shareSig.Set(d.share)
+	d.passSig.Set(d.password)
+	d.identitySig.Set(d.identity)
+	d.passphraseSig.Set(d.passphrase)
+	d.manualSig.Set(d.manual)
+	d.rev.Set(d.rev.Peek() + 1)
 }
 
 func protocolLabels() []string {
@@ -99,7 +150,6 @@ func (d *remoteDialog) setScheme(scheme string) {
 	}
 }
 
-// openRemoteDialog 打开连接对话框；路径框里已有远程地址时预先填好，便于换一个文件。
 func (a *workspaceState) openRemoteDialog(side int) {
 	if a.busy {
 		return
@@ -116,6 +166,7 @@ func (a *workspaceState) openRemoteDialog(side int) {
 		d.fillFromBookmark(d.recents[0])
 	}
 	a.remoteDialog = d
+	a.bump()
 }
 
 func (d *remoteDialog) fillFromBookmark(b config.RemoteBookmark) {
@@ -125,9 +176,9 @@ func (d *remoteDialog) fillFromBookmark(b config.RemoteBookmark) {
 	d.dirFor = d.endpoint().Key()
 	d.password, d.passphrase = "", ""
 	d.err = ""
+	d.sync()
 }
 
-// fillFromURL 从现有地址还原连接信息：文件地址取所在目录，目录地址取目录本身。
 func (d *remoteDialog) fillFromURL(raw string, isDir bool) {
 	parse := remote.ParseURL
 	if isDir {
@@ -150,21 +201,20 @@ func (d *remoteDialog) fillFromURL(raw string, isDir bool) {
 	d.dirFor = d.endpoint().Key()
 }
 
-// endpointOf 只支持对话框可浏览的协议。
 func endpointOf(raw string, store remote.Store) (remote.Endpoint, bool) {
 	scheme, _, _ := strings.Cut(raw, "://")
 	ep := remote.Endpoint{Scheme: strings.ToLower(scheme)}
 	var addr string
-	switch s := store.(type) {
+	switch st := store.(type) {
 	case *remote.SFTP:
-		addr, ep.User = s.Addr, s.User
+		addr, ep.User = st.Addr, st.User
 	case *remote.SMB:
-		addr, ep.User, ep.Domain, ep.Share = s.Addr, s.User, s.Domain, s.Share
+		addr, ep.User, ep.Domain, ep.Share = st.Addr, st.User, st.Domain, st.Share
 	case *remote.FTP:
-		addr, ep.User = s.Addr, s.User
+		addr, ep.User = st.Addr, st.User
 	case *remote.WebDAV:
-		addr = strings.TrimPrefix(strings.TrimPrefix(s.Base, "https://"), "http://")
-		ep.User = s.User
+		addr = strings.TrimPrefix(strings.TrimPrefix(st.Base, "https://"), "http://")
+		ep.User = st.User
 	default:
 		return ep, false
 	}
@@ -187,7 +237,6 @@ func splitHostPort(addr string) (string, string, error) {
 	return strings.Trim(addr[:i], "[]"), addr[i+1:], nil
 }
 
-// endpoint 由表单生成端点；SMB 共享名可留空，连接后先列出共享。
 func (d *remoteDialog) endpoint() remote.Endpoint {
 	ep := remote.Endpoint{Scheme: d.scheme(), Host: strings.TrimSpace(d.host), Port: strings.TrimSpace(d.port), User: strings.TrimSpace(d.user)}
 	if ep.Scheme == "smb" {
@@ -197,7 +246,6 @@ func (d *remoteDialog) endpoint() remote.Endpoint {
 	return ep
 }
 
-// connect 校验表单后列出起始目录；成功即进入浏览步骤。
 func (a *workspaceState) remoteConnect() {
 	d := a.remoteDialog
 	if d == nil || d.loading {
@@ -206,6 +254,7 @@ func (a *workspaceState) remoteConnect() {
 	ep := d.endpoint()
 	if ep.Host == "" {
 		d.err = i18n.T("remote.errHost")
+		d.sync()
 		return
 	}
 	d.ep = ep
@@ -238,7 +287,6 @@ func (a *workspaceState) remoteConnect() {
 	a.remoteList(start)
 }
 
-// remoteList 在后台列出 dir，结果按代次丢弃过期响应，避免快速点击时目录错乱。
 func (a *workspaceState) remoteList(dir string) {
 	d := a.remoteDialog
 	if d == nil {
@@ -248,6 +296,7 @@ func (a *workspaceState) remoteList(dir string) {
 	store, err := remote.ParseBrowseURL(raw)
 	if err != nil {
 		d.err = err.Error()
+		d.sync()
 		return
 	}
 	key := d.ep.Key()
@@ -260,6 +309,7 @@ func (a *workspaceState) remoteList(dir string) {
 	lister, ok := store.(remote.Lister)
 	if !ok {
 		d.browse, d.noList = true, true
+		d.sync()
 		return
 	}
 	if d.cancel != nil {
@@ -270,6 +320,7 @@ func (a *workspaceState) remoteList(dir string) {
 	d.gen++
 	gen := d.gen
 	d.loading, d.err = true, ""
+	d.sync()
 	run := func() {
 		defer cancel()
 		resolved, entries, err := lister.List(ctx, dir)
@@ -280,11 +331,12 @@ func (a *workspaceState) remoteList(dir string) {
 			d.loading = false
 			if err != nil {
 				a.remoteListFailed(d, dir, err)
+				d.sync()
 				return
 			}
 			d.browse, d.noList = true, false
 			d.dir, d.entries, d.selected = resolved, entries, ""
-			d.list = ui.ListState{}
+			d.sync()
 		})
 	}
 	if a.win == nil {
@@ -295,7 +347,6 @@ func (a *workspaceState) remoteList(dir string) {
 }
 
 func (a *workspaceState) remoteListFailed(d *remoteDialog, dir string, err error) {
-	// 首次连接时记住的目录可能已被删除或改名：退回起始目录，而不是让用户卡在报错上。
 	if !d.browse && dir != "" && errors.Is(err, fs.ErrNotExist) {
 		a.remoteList("")
 		return
@@ -303,7 +354,7 @@ func (a *workspaceState) remoteListFailed(d *remoteDialog, dir string, err error
 	var hostKey *remote.HostKeyError
 	switch {
 	case errors.As(err, &hostKey):
-		a.hostKeyPrompt = &hostKeyPrompt{err: hostKey, retry: func() { a.remoteList(dir) }, opened: true}
+		a.hostKeyPrompt = &hostKeyPrompt{err: hostKey, retry: func() { a.remoteList(dir) }, opened: true, openedSig: ui.NewSignal(true)}
 	case errors.Is(err, remote.ErrListUnsupported):
 		d.browse, d.noList = true, true
 		d.manual = dir
@@ -311,7 +362,6 @@ func (a *workspaceState) remoteListFailed(d *remoteDialog, dir string, err error
 		d.browse = false
 		d.err = i18n.T("remote.errSSHAuth")
 	default:
-		// 认证、私钥、网络问题都回到表单，方便直接修改后重试。
 		d.browse = false
 		d.err = friendlyRemoteError(err)
 	}
@@ -322,9 +372,9 @@ func (a *workspaceState) closeRemoteDialog() {
 		d.cancel()
 	}
 	a.remoteDialog = nil
+	a.bump()
 }
 
-// remoteChoose 把选中的文件填入路径框，记住这次连接，然后直接加载比较（另一侧已有路径时）。
 func (a *workspaceState) remoteChoose() {
 	d := a.remoteDialog
 	if d == nil {
@@ -352,12 +402,12 @@ func (a *workspaceState) remoteChoose() {
 		})
 	}
 	a.closeRemoteDialog()
+	a.sync()
 	if strings.TrimSpace(a.paths[1-d.side]) != "" {
 		a.guard(a.load)
 	}
 }
 
-// child 与 parentDir 按协议的路径写法拼接：SFTP、WebDAV 用绝对路径，FTP、SMB 相对起点。
 func child(scheme, dir, name string) string {
 	p := path.Join(dir, name)
 	if scheme == "ftp" || scheme == "ftps" || scheme == "smb" {
@@ -380,7 +430,6 @@ func parentDir(scheme, p string) string {
 	return parent
 }
 
-// crumbs 返回面包屑文字和每一项对应的目录；SMB 第一项回到共享列表。
 func (d *remoteDialog) crumbs() ([]string, []func(a *workspaceState)) {
 	parts := strings.FieldsFunc(d.dir, func(r rune) bool { return r == '/' })
 	var items []string
@@ -412,7 +461,6 @@ func (d *remoteDialog) crumbs() ([]string, []func(a *workspaceState)) {
 	return items, jumps
 }
 
-// canChoose 报告「打开 / 选择此目录」是否可用。目录模式下 SMB 必须先进入某个共享。
 func (d *remoteDialog) canChoose() bool {
 	switch {
 	case d.loading:
@@ -442,6 +490,7 @@ func (a *workspaceState) remoteOpenEntry(e remote.Entry) {
 	}
 	if !d.pickDir {
 		d.selected = p
+		d.sync()
 	}
 }
 
@@ -470,305 +519,324 @@ func humanSize(n int64) string {
 	return fmt.Sprintf("%d B", n)
 }
 
-func (a *workspaceState) remoteDialogView(c *ui.Context, pal uiPalette) {
-	d := a.remoteDialog
-	if d == nil {
-		return
-	}
-	titles := []string{"remote.dialogTitleLeft", "remote.dialogTitleRight"}
-	if d.pickDir {
-		titles = []string{"remote.dirTitleLeft", "remote.dirTitleRight"}
-	}
-	components.Dialog(c, &d.opened, components.DialogOptions{Label: i18n.T(titles[d.side])}, func(panel ui.Element) {
-		panel.Width(620)
-		card := ui.Column(c).FillWidth().Gap(12)
-		if d.browse {
-			// 浏览页固定高度，目录切换时对话框不跳动；表单页按内容自适应。
-			card.Height(520)
+func (a *workspaceState) remoteDialogView() {
+	ui.DynamicOn(func() *remoteDialog { _ = a.rev.Get(); return a.remoteDialog }, func(d *remoteDialog) {
+		if d == nil {
+			return
 		}
-		card.Children(func() {
-			ui.Row(c).FillWidth().Gap(8).Children(func() {
-				ui.Icon(c, iconFolderOpen).Size(16, 16).TextColor(pal.baseAccent)
-				ui.Text(c, i18n.T(titles[d.side])).FontSize(15).Bold()
-				ui.Box(c).Grow(1)
-				if compactBtn(c, "✕", nil, components.ButtonSecondary, false).Label(i18n.T("dialog.cancel")).Clicked() {
-					a.closeRemoteDialog()
-				}
-			})
-			if d.browse {
-				a.remoteBrowseView(c, pal, d)
-			} else {
-				a.remoteFormView(c, pal, d)
+		d.ensureSignals()
+		watchChanges(d.openedSig, func(open bool) {
+			d.opened = open
+			if !open && a.remoteDialog == d {
+				a.closeRemoteDialog()
 			}
 		})
+		watchChanges(d.protoSig, func(v string) {
+			d.protocol = v
+			d.port, d.err = "", ""
+			d.sync()
+		})
+		watchChanges(d.sshChoiceSig, func(v string) {
+			d.sshChoice = v
+			for _, h := range d.sshHosts {
+				if h.Alias == v {
+					d.host, d.port, d.user, d.identity = h.HostName, h.Port, h.User, h.IdentityFile
+					d.sync()
+					break
+				}
+			}
+		})
+		watchChanges(d.hostSig, func(v string) { d.host = v; d.rev.Set(d.rev.Peek() + 1) })
+		watchChanges(d.portSig, func(v string) { d.port = v })
+		watchChanges(d.userSig, func(v string) { d.user = v })
+		watchChanges(d.domainSig, func(v string) { d.domain = v })
+		watchChanges(d.shareSig, func(v string) { d.share = v })
+		watchChanges(d.passSig, func(v string) { d.password = v })
+		watchChanges(d.identitySig, func(v string) { d.identity = v })
+		watchChanges(d.passphraseSig, func(v string) { d.passphrase = v })
+		watchChanges(d.manualSig, func(v string) { d.manual = v; d.rev.Set(d.rev.Peek() + 1) })
+
+		titles := []string{"remote.dialogTitleLeft", "remote.dialogTitleRight"}
+		if d.pickDir {
+			titles = []string{"remote.dirTitleLeft", "remote.dirTitleRight"}
+		}
+		ui.Dialog(d.openedSig, func(panel ui.Element) {
+			panel.Label(i18n.T(titles[d.side])).Style(s.Width(620), s.Padding(18, 20), s.Radius(12))
+			ui.DynamicOn(func() bool { _ = d.rev.Get(); return d.browse }, func(browse bool) {
+				card := ui.Column().Style(s.Width(s.Fill), s.Gap(12))
+				if browse {
+					card.Style(s.Height(520))
+				}
+				card.Children(func() {
+					ui.Row().Style(s.Width(s.Fill), s.Gap(8), s.Align(s.Center)).Children(func() {
+						ui.Icon(iconFolderOpen).Style(s.Size(16, 16), s.TextColor(palTokens.baseAccent))
+						ui.Text(i18n.T(titles[d.side])).Style(s.FontSize(15), s.FontWeight(s.Bold))
+						ui.Box().Style(s.Grow(1))
+						iconCloseBtn(i18n.T("dialog.cancel"), a.closeRemoteDialog)
+					})
+					if browse {
+						a.remoteBrowseView(d)
+					} else {
+						a.remoteFormView(d)
+					}
+				})
+			})
+		})
 	})
-	if !d.opened {
-		a.closeRemoteDialog()
-	}
 }
 
-func (a *workspaceState) remoteFormView(c *ui.Context, pal uiPalette, d *remoteDialog) {
-	t := c.Theme()
-	scheme := d.scheme()
-	ui.Column(c).FillWidth().Gap(10).Children(func() {
+func (a *workspaceState) remoteFormView(d *remoteDialog) {
+	ui.Column().Style(s.Width(s.Fill), s.Gap(10)).Children(func() {
 		if len(d.recents) > 0 {
-			ui.Text(c, i18n.T("remote.recent")).FontSize(12).Bold().TextColor(pal.sidebarText)
-			ui.Row(c).FillWidth().Gap(6).Wrap().Children(func() {
+			ui.Text(i18n.T("remote.recent")).Style(s.FontSize(12), s.FontWeight(s.Bold), s.TextColor(palTokens.sidebarText))
+			ui.Row().Style(s.Width(s.Fill), s.Gap(6), s.Wrap(true)).Children(func() {
 				for _, b := range d.recents {
 					b := b
 					label := b.Scheme + "  " + bookmarkTitle(b)
-					if compactBtn(c, label, nil, components.ButtonSecondary, false).Clicked() {
+					compactBtn(label, nil, btnSecondary, false).OnClick(func() {
 						d.fillFromBookmark(b)
 						a.remoteConnect()
-					}
+					})
 				}
 			})
-			ui.Box(c).Height(1).FillWidth().Background(pal.cardBorder)
+			ui.Box().Style(styleDividerH)
 		}
-		formRow(c, i18n.T("remote.protocol"), func() {
-			sel := simpleSelect(c, &d.protocol, protocolLabels(), false).Grow(1)
-			if sel.Changed() {
-				d.port, d.err = "", ""
-			}
+		formRow(i18n.T("remote.protocol"), func() {
+			simpleSelect(d.protoSig, protocolLabels(), false).Style(s.Grow(1))
 		})
-		// 只有存在 ~/.ssh/config 时才出现；这是可选的快捷导入，所有字段都可以手动填写。
-		if scheme == "sftp" && len(d.sshHosts) > 0 {
-			formRow(c, i18n.T("remote.sshConfig"), func() {
-				options := []string{i18n.T("remote.sshConfigNone")}
-				for _, h := range d.sshHosts {
-					options = append(options, h.Alias)
-				}
-				if d.sshChoice == "" {
-					d.sshChoice = options[0]
-				}
-				if simpleSelect(c, &d.sshChoice, options, false).Grow(1).Changed() {
+		ui.DynamicOn(func() string { _ = d.rev.Get(); return d.scheme() }, func(scheme string) {
+			if scheme == "sftp" && len(d.sshHosts) > 0 {
+				formRow(i18n.T("remote.sshConfig"), func() {
+					options := []string{i18n.T("remote.sshConfigNone")}
 					for _, h := range d.sshHosts {
-						if h.Alias == d.sshChoice {
-							d.host, d.port, d.user, d.identity = h.HostName, h.Port, h.User, h.IdentityFile
-						}
+						options = append(options, h.Alias)
 					}
-				}
-			})
-		}
-		formRow(c, i18n.T("remote.host"), func() {
-			hostBox := components.TextBox(c.Key("remote-host"), &d.host, components.TextBoxOptions{}).
-				Placeholder(i18n.T("remote.hostPlaceholder")).
-				Grow(1).MinWidth(0).Label(i18n.T("remote.host"))
-			if hostBox.Submitted() {
-				a.remoteConnect()
+					simpleSelect(d.sshChoiceSig, options, false).Style(s.Grow(1))
+				})
 			}
-			ui.Text(c, i18n.T("remote.port")).FontSize(12).TextColor(t.TextMuted)
-			portBox := components.TextBox(c.Key("remote-port"), &d.port, components.TextBoxOptions{}).
-				Placeholder(remote.DefaultPort(scheme)).
-				Width(76).Label(i18n.T("remote.port"))
-			if portBox.Submitted() {
-				a.remoteConnect()
-			}
-		})
-		formRow(c, i18n.T("remote.user"), func() {
-			userBox := components.TextBox(c.Key("remote-user"), &d.user, components.TextBoxOptions{}).
-				Placeholder(i18n.T("remote.userPlaceholder")).
-				Grow(1).MinWidth(0).Label(i18n.T("remote.user"))
-			if userBox.Submitted() {
-				a.remoteConnect()
-			}
-		})
-		if scheme == "smb" {
-			formRow(c, i18n.T("remote.domain"), func() {
-				domBox := components.TextBox(c.Key("remote-domain"), &d.domain, components.TextBoxOptions{}).
-					Placeholder(i18n.T("remote.domainPlaceholder")).
-					Grow(1).MinWidth(0).Label(i18n.T("remote.domain"))
-				if domBox.Submitted() {
-					a.remoteConnect()
-				}
+			formRow(i18n.T("remote.host"), func() {
+				ui.TextInput(d.hostSig).
+					Placeholder(i18n.T("remote.hostPlaceholder")).
+					OnSubmit(a.remoteConnect).
+					Label(i18n.T("remote.host")).
+					Style(s.Grow(1), s.MinWidth(0))
+				ui.Text(i18n.T("remote.port")).Style(s.FontSize(12), s.TextColor(s.Palette.TextMuted))
+				ui.TextInput(d.portSig).
+					Placeholder(remote.DefaultPort(scheme)).
+					OnSubmit(a.remoteConnect).
+					Label(i18n.T("remote.port")).
+					Style(s.Width(76))
 			})
-			formRow(c, i18n.T("remote.share"), func() {
-				shareBox := components.TextBox(c.Key("remote-share"), &d.share, components.TextBoxOptions{}).
-					Placeholder(i18n.T("remote.sharePlaceholder")).
-					Grow(1).MinWidth(0).Label(i18n.T("remote.share"))
-				if shareBox.Submitted() {
-					a.remoteConnect()
-				}
+			formRow(i18n.T("remote.user"), func() {
+				ui.TextInput(d.userSig).
+					Placeholder(i18n.T("remote.userPlaceholder")).
+					OnSubmit(a.remoteConnect).
+					Label(i18n.T("remote.user")).
+					Style(s.Grow(1), s.MinWidth(0))
 			})
-		}
-		formRow(c, i18n.T("remote.passwordPlaceholder"), func() {
-			placeholder := ""
+			if scheme == "smb" {
+				formRow(i18n.T("remote.domain"), func() {
+					ui.TextInput(d.domainSig).
+						Placeholder(i18n.T("remote.domainPlaceholder")).
+						OnSubmit(a.remoteConnect).
+						Label(i18n.T("remote.domain")).
+						Style(s.Grow(1), s.MinWidth(0))
+				})
+				formRow(i18n.T("remote.share"), func() {
+					ui.TextInput(d.shareSig).
+						Placeholder(i18n.T("remote.sharePlaceholder")).
+						OnSubmit(a.remoteConnect).
+						Label(i18n.T("remote.share")).
+						Style(s.Grow(1), s.MinWidth(0))
+				})
+			}
+			formRow(i18n.T("remote.passwordPlaceholder"), func() {
+				placeholder := ""
+				if scheme == "sftp" {
+					placeholder = i18n.T("remote.sftpPasswordPlaceholder")
+				}
+				ui.TextInput(d.passSig).
+					Password(true).
+					Placeholder(placeholder).
+					OnSubmit(a.remoteConnect).
+					Label(i18n.T("remote.passwordPlaceholder")).
+					Style(s.Grow(1), s.MinWidth(0))
+			})
 			if scheme == "sftp" {
-				placeholder = i18n.T("remote.sftpPasswordPlaceholder")
-			}
-			passBox := components.TextBox(c.Key("remote-pass"), &d.password, components.TextBoxOptions{}).
-				Password().Placeholder(placeholder).
-				Grow(1).MinWidth(0).Label(i18n.T("remote.passwordPlaceholder"))
-			if passBox.Submitted() {
-				a.remoteConnect()
+				formRow(i18n.T("remote.identity"), func() {
+					ui.TextInput(d.identitySig).
+						Placeholder(i18n.T("remote.identityPlaceholder")).
+						Label(i18n.T("remote.identity")).
+						Style(s.Grow(1), s.MinWidth(0))
+					compactBtn(i18n.T("action.browse"), nil, btnSecondary, false).OnClick(func() {
+						paths, err := mygo.Dialog.Open(mygo.OpenDialogOptions{Parent: a.win, Title: i18n.T("remote.identity")})
+						if err == nil && len(paths) > 0 {
+							d.identity = paths[0]
+							d.sync()
+						}
+					})
+				})
+				formRow(i18n.T("remote.passphrase"), func() {
+					ui.TextInput(d.passphraseSig).
+						Password(true).
+						Placeholder(i18n.T("remote.passphrasePlaceholder")).
+						OnSubmit(a.remoteConnect).
+						Label(i18n.T("remote.passphrase")).
+						Style(s.Grow(1), s.MinWidth(0))
+				})
+				ui.Text(i18n.T("remote.sftpHint")).Style(s.FontSize(11), s.TextColor(s.Palette.TextMuted))
+			} else {
+				ui.Text(i18n.T("remote.passwordHint")).Style(s.FontSize(11), s.TextColor(s.Palette.TextMuted))
 			}
 		})
-		if scheme == "sftp" {
-			formRow(c, i18n.T("remote.identity"), func() {
-				components.TextBox(c.Key("remote-identity"), &d.identity, components.TextBoxOptions{}).
-					Placeholder(i18n.T("remote.identityPlaceholder")).
-					Grow(1).MinWidth(0).Label(i18n.T("remote.identity"))
-				if compactBtn(c, i18n.T("action.browse"), nil, components.ButtonSecondary, false).Clicked() {
-					paths, err := mygo.Dialog.Open(mygo.OpenDialogOptions{Parent: a.win, Title: i18n.T("remote.identity")})
-					if err == nil && len(paths) > 0 {
-						d.identity = paths[0]
-					}
+		ui.Dynamic(func() {
+			_ = d.rev.Get()
+			if d.err != "" {
+				ui.Text(d.err).Selectable().Style(s.FontSize(12), s.TextColor(palTokens.dangerFg))
+			}
+			ui.Row().Style(s.Width(s.Fill), s.Gap(8), s.Justify(s.End)).Children(func() {
+				ui.Button(i18n.T("dialog.cancel")).OnClick(a.closeRemoteDialog)
+				label := i18n.T("remote.connect")
+				if d.loading {
+					label = i18n.T("remote.connecting")
 				}
+				ui.PrimaryButton(label).Disabled(d.loading || strings.TrimSpace(d.host) == "").OnClick(a.remoteConnect)
 			})
-			formRow(c, i18n.T("remote.passphrase"), func() {
-				ppBox := components.TextBox(c.Key("remote-passphrase"), &d.passphrase, components.TextBoxOptions{}).
-					Password().Placeholder(i18n.T("remote.passphrasePlaceholder")).
-					Grow(1).MinWidth(0).Label(i18n.T("remote.passphrase"))
-				if ppBox.Submitted() {
-					a.remoteConnect()
-				}
-			})
-			ui.Text(c, i18n.T("remote.sftpHint")).FontSize(11).TextColor(t.TextMuted)
-		} else {
-			ui.Text(c, i18n.T("remote.passwordHint")).FontSize(11).TextColor(t.TextMuted)
-		}
-		if d.err != "" {
-			ui.Text(c, d.err).FontSize(12).TextColor(pal.dangerFg).Selectable()
-		}
-		ui.Row(c).FillWidth().Gap(8).Justify(ui.End).Children(func() {
-			if components.Button(c, i18n.T("dialog.cancel"), components.ButtonSecondary).Clicked() {
-				a.closeRemoteDialog()
-			}
-			label := i18n.T("remote.connect")
-			if d.loading {
-				label = i18n.T("remote.connecting")
-			}
-			if components.Button(c, label, components.ButtonPrimary).Disabled(d.loading || strings.TrimSpace(d.host) == "").Clicked() {
-				a.remoteConnect()
-			}
 		})
 	})
 }
 
 func bookmarkTitle(b config.RemoteBookmark) string {
-	s := b.Host
+	str := b.Host
 	if b.User != "" {
-		s = b.User + "@" + s
+		str = b.User + "@" + str
 	}
 	if b.Port != "" {
-		s += ":" + b.Port
+		str += ":" + b.Port
 	}
 	if b.Share != "" {
-		s += "/" + b.Share
+		str += "/" + b.Share
 	}
-	return s
+	return str
 }
 
-// formRow 是左侧固定宽度标签、右侧输入的一行。
-func formRow(c *ui.Context, label string, fn func()) {
-	ui.Row(c).FillWidth().Gap(8).Children(func() {
-		ui.Text(c, label).Width(86).FontSize(12).SingleLine()
+func formRow(label string, fn func()) {
+	ui.Row().Style(s.Width(s.Fill), s.Gap(8), s.Align(s.Center)).Children(func() {
+		ui.Text(label).Style(s.Width(86), s.FontSize(12), s.SingleLine(true))
 		fn()
 	})
 }
 
-func (a *workspaceState) remoteBrowseView(c *ui.Context, pal uiPalette, d *remoteDialog) {
-	t := c.Theme()
-	ui.Row(c).FillWidth().Gap(8).Children(func() {
-		ui.Text(c, d.ep.Scheme+"://"+bookmarkTitle(config.RemoteBookmark{Host: d.ep.Host, User: d.ep.User, Port: d.ep.Port})).FontSize(12).Bold().Grow(1).MinWidth(0).SingleLine()
-		if compactBtn(c, i18n.T("remote.changeConnection"), nil, components.ButtonSecondary, false).Clicked() {
-			if d.cancel != nil {
-				d.cancel()
-			}
-			d.browse, d.loading, d.err = false, false, ""
-		}
-	})
-	if d.noList {
-		ui.Column(c).Grow(1).FillWidth().Gap(8).Children(func() {
-			ui.Text(c, i18n.T("remote.noList")).FontSize(12).TextColor(t.TextMuted)
-			manBox := components.TextBox(c.Key("remote-manual"), &d.manual, components.TextBoxOptions{}).
-				Placeholder(i18n.T("remote.manualPlaceholder")).
-				FillWidth().Label(i18n.T("remote.manualPlaceholder"))
-			if manBox.Submitted() {
-				a.remoteChoose()
-			}
-		})
-	} else {
-		items, jumps := d.crumbs()
-		ui.Row(c).FillWidth().Gap(6).Children(func() {
-			if compactBtn(c, "↑", nil, components.ButtonSecondary, d.loading || len(items) <= 1).Label(i18n.T("remote.up")).Tooltip(i18n.T("remote.up")).Clicked() {
-				a.remoteUp()
-			}
-			chosen := len(items) - 1
-			bc := components.Breadcrumbs(c, items, &chosen)
-			bc.Element.Label(i18n.T("remote.location")).Grow(1).MinWidth(0)
-			if bc.Changed() && !d.loading {
-				jumps[chosen](a)
-			}
-			if d.loading {
-				components.Spinner(c, components.SpinnerRing).Size(14, 14)
-			}
-		})
-		entries := d.entries
-		ui.Column(c).Grow(1).FillWidth().Radius(6).Border(1, pal.cardBorder).Children(func() {
-			if len(entries) == 0 && !d.loading {
-				ui.Column(c).Grow(1).FillWidth().Center().Children(func() {
-					ui.Text(c, i18n.T("remote.emptyDir")).FontSize(12).TextColor(t.TextMuted)
-				})
-				return
-			}
-			ui.List(c, &d.list, len(entries)).Grow(1).FillWidth().ItemKey(func(i int) any { return entries[i].Name }).Rows(func(row ui.ListRow) {
-				e := entries[row.Index]
-				rc := row.Context
-				full := child(d.ep.Scheme, d.dir, e.Name)
-				rowBg := ui.Transparent
-				if !e.Dir && full == d.selected {
-					rowBg = pal.baseBg
-				} else if row.Index%2 == 1 {
-					rowBg = pal.subtleSurface.Alpha(0.35)
+func (a *workspaceState) remoteBrowseView(d *remoteDialog) {
+	ui.Dynamic(func() {
+		_ = d.rev.Get()
+		ui.Row().Style(s.Width(s.Fill), s.Gap(8), s.Align(s.Center)).Children(func() {
+			ui.Text(d.ep.Scheme+"://"+bookmarkTitle(config.RemoteBookmark{Host: d.ep.Host, User: d.ep.User, Port: d.ep.Port})).
+				Style(s.FontSize(12), s.FontWeight(s.Bold), s.Grow(1), s.MinWidth(0), s.SingleLine(true))
+			compactBtn(i18n.T("remote.changeConnection"), nil, btnSecondary, false).OnClick(func() {
+				if d.cancel != nil {
+					d.cancel()
 				}
-				ui.Row(rc).Height(30).Padding(0, 10).Gap(8).Background(rowBg).Children(func() {
-					icon, color := iconFile, t.TextMuted
-					if e.Dir {
-						icon, color = iconFolderOpen, pal.baseAccent
-					}
-					ui.Icon(rc, icon).Size(13, 13).TextColor(color)
-					// 选择目录时文件只作参考，不可点选。
-					btn := ui.Button(rc, e.Name).Label(e.Name).Grow(1).MinWidth(0).Padding(2, 4).Justify(ui.Start).BorderWidth(0).Background(ui.Transparent).Disabled(d.loading || (d.pickDir && !e.Dir))
-					if e.Dir {
-						btn.Bold()
-					}
-					btn.OnClick(func() { a.remoteOpenEntry(e) })
-					if !e.Dir && !d.pickDir && btn.DoubleClicked() {
-						d.selected = full
-						a.remoteChoose()
-					}
-					if !e.Dir {
-						ui.Text(rc, humanSize(e.Size)).Width(72).FontSize(11).TextColor(t.TextMuted).SingleLine()
-					}
-					if !e.ModTime.IsZero() {
-						ui.Text(rc, e.ModTime.Local().Format("2006-01-02 15:04")).Width(110).FontSize(11).TextColor(t.TextMuted).SingleLine()
-					}
-				})
+				d.browse, d.loading, d.err = false, false, ""
+				d.sync()
 			})
 		})
-	}
-	if d.err != "" {
-		ui.Text(c, d.err).FontSize(12).TextColor(pal.dangerFg).Selectable()
-	}
-	ui.Row(c).FillWidth().Gap(8).Children(func() {
-		shown := d.selected
-		if d.pickDir {
-			shown = d.ep.URL(d.dir)
+		if d.noList {
+			ui.Column().Style(s.Grow(1), s.Width(s.Fill), s.Gap(8)).Children(func() {
+				ui.Text(i18n.T("remote.noList")).Style(s.FontSize(12), s.TextColor(s.Palette.TextMuted))
+				ui.TextInput(d.manualSig).
+					Placeholder(i18n.T("remote.manualPlaceholder")).
+					OnSubmit(a.remoteChoose).
+					Label(i18n.T("remote.manualPlaceholder")).
+					Style(s.Width(s.Fill))
+			})
+		} else {
+			items, jumps := d.crumbs()
+			ui.Row().Style(s.Width(s.Fill), s.Gap(6), s.Align(s.Center)).Children(func() {
+				compactBtn("↑", nil, btnSecondary, d.loading || len(items) <= 1).
+					Label(i18n.T("remote.up")).Tooltip(i18n.T("remote.up")).
+					OnClick(a.remoteUp)
+				ui.Breadcrumbs(items, func(idx int) {
+					if !d.loading && idx >= 0 && idx < len(jumps) {
+						jumps[idx](a)
+					}
+				}).Label(i18n.T("remote.location")).Style(s.Grow(1), s.MinWidth(0))
+				if d.loading {
+					ui.Spinner().Style(s.Size(14, 14))
+				}
+			})
+			entries := d.entries
+			ui.Column().Style(s.Grow(1), s.Width(s.Fill), s.Radius(6), borderAttr(1, palTokens.cardBorder)).Children(func() {
+				if len(entries) == 0 && !d.loading {
+					ui.Column().Style(s.Grow(1), s.Width(s.Fill), styleCenter).Children(func() {
+						ui.Text(i18n.T("remote.emptyDir")).Style(s.FontSize(12), s.TextColor(s.Palette.TextMuted))
+					})
+					return
+				}
+				ui.List(entries, func(e remote.Entry) string { return e.Name }, func(e remote.Entry, row ui.ListRow) {
+					full := child(d.ep.Scheme, d.dir, e.Name)
+					ui.Row().Style(
+						s.Height(30), s.Padding(0, 10), s.Gap(8), s.Align(s.Center),
+						s.Background(func() s.Color {
+							if !e.Dir && full == d.selected {
+								return palTokens.baseBg
+							}
+							if row.Index()%2 == 1 {
+								return palTokens.subtleSurface.Alpha(0.35)
+							}
+							return s.Transparent
+						}),
+					).Children(func() {
+						icon, col := iconFile, s.Palette.TextMuted
+						if e.Dir {
+							icon, col = iconFolderOpen, palTokens.baseAccent
+						}
+						ui.Icon(icon).Style(s.Size(13, 13), s.TextColor(col))
+						btn := ui.Button(e.Name).
+							Label(e.Name).
+							Disabled(d.loading || (d.pickDir && !e.Dir)).
+							Style(
+								s.Grow(1), s.MinWidth(0), s.Padding(2, 4), s.Justify(s.Start),
+								s.BorderWidth(0), s.Background(s.Transparent),
+							)
+						if e.Dir {
+							btn.Style(s.FontWeight(s.Bold))
+						}
+						btn.OnClick(func() { a.remoteOpenEntry(e) })
+						btn.OnPointer(func(ev ui.PointerEvent) {
+							if ev.Kind == ui.PointerPress && ev.Clicks == 2 && !e.Dir && !d.pickDir && !d.loading {
+								d.selected = full
+								a.remoteChoose()
+							}
+						})
+						if !e.Dir {
+							ui.Text(humanSize(e.Size)).Style(s.Width(72), s.FontSize(11), s.TextColor(s.Palette.TextMuted), s.SingleLine(true))
+						}
+						if !e.ModTime.IsZero() {
+							ui.Text(e.ModTime.Local().Format("2006-01-02 15:04")).Style(s.Width(110), s.FontSize(11), s.TextColor(s.Palette.TextMuted), s.SingleLine(true))
+						}
+					})
+				}).RowHeight(30).Style(s.Grow(1), s.Width(s.Fill))
+			})
 		}
-		if shown == "" {
-			shown = i18n.T("remote.selectHint")
+		if d.err != "" {
+			ui.Text(d.err).Selectable().Style(s.FontSize(12), s.TextColor(palTokens.dangerFg))
 		}
-		ui.Text(c, shown).FontSize(11).TextColor(t.TextMuted).Grow(1).MinWidth(0).SingleLine().TruncateStart().Tooltip(shown)
-		if components.Button(c, i18n.T("dialog.cancel"), components.ButtonSecondary).Clicked() {
-			a.closeRemoteDialog()
-		}
-		choose := i18n.T("remote.choose")
-		if d.pickDir {
-			choose = i18n.T("remote.chooseDir")
-		}
-		if components.Button(c, choose, components.ButtonPrimary).Disabled(!d.canChoose()).Clicked() {
-			a.remoteChoose()
-		}
+		ui.Row().Style(s.Width(s.Fill), s.Gap(8), s.Align(s.Center)).Children(func() {
+			shown := d.selected
+			if d.pickDir {
+				shown = d.ep.URL(d.dir)
+			}
+			if shown == "" {
+				shown = i18n.T("remote.selectHint")
+			}
+			ui.Text(shown).Tooltip(shown).Style(s.FontSize(11), s.TextColor(s.Palette.TextMuted), s.Grow(1), s.MinWidth(0), s.SingleLine(true))
+			ui.Button(i18n.T("dialog.cancel")).OnClick(a.closeRemoteDialog)
+			choose := i18n.T("remote.choose")
+			if d.pickDir {
+				choose = i18n.T("remote.chooseDir")
+			}
+			ui.PrimaryButton(choose).Disabled(!d.canChoose()).OnClick(a.remoteChoose)
+		})
 	})
 }

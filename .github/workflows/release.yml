@@ -31,7 +31,7 @@ jobs:
       - run: go vet ./...
       - run: go test ./...
       - name: Check MyGo patch
-        run: git apply --reverse --check patches/mygo-v0.11.1-native.patch
+        run: git apply --reverse --check patches/mygo-v1.0.0-beta.11-native.patch
 
   cli:
     name: CLI archives
@@ -99,11 +99,12 @@ jobs:
       - name: Build
         env:
           MYGO_LDFLAGS: -X gocompare/internal/brand.Version=${{ env.TAG }}
+          MYGO_UPDATER_PRIVATE_KEY: ${{ secrets.MYGO_UPDATER_PRIVATE_KEY }}
         run: go tool mygo build -platform "${{ matrix.platforms }}" -o dist
       - name: Collect installers
         run: |
           mkdir -p assets
-          find dist -type f \( -name '*.dmg' -o -name '*.deb' -o -name '*.tar.gz' -o -name '*-setup-*.exe' \) -exec cp {} assets/ \;
+          find dist -type f \( -name '*.dmg' -o -name '*.deb' -o -name '*.tar.gz' -o -name '*-setup-*.exe' -o -name 'update-*.json' -o -name '*.delta' \) -exec cp {} assets/ \;
       # Windows 另外提供免安装的单文件版本。
       - name: Collect portable builds
         if: runner.os == 'Windows'

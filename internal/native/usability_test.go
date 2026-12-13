@@ -119,7 +119,7 @@ func TestAnchoredRequestCoalescesAndRejectsStaleResult(t *testing.T) {
 func TestWorkbenchLayouts(t *testing.T) {
 	a := testWorkspace(t)
 	for _, width := range []float32{900, 1380} {
-		tt := ui.NewTester(a.view, int(width), 800)
+		tt := ui.NewTester(a.view, width, 800)
 		tt.Frame()
 		for _, label := range []string{"开始比较", "交换两侧", "上一差异", "下一差异", "查找", "保存左侧", "保存右侧"} {
 			r, ok := tt.Find(label)
