@@ -4,6 +4,19 @@ All notable changes to this project are documented here. The format follows [Kee
 
 ## [Unreleased]
 
+## [1.3.2] - 2026-12-14
+
+### Added
+
+- **Signed MyGo Delta Auto-Updates (`mygo.json`, `.github/workflows/release.yml`)**: Enabled MyGo 1.0 signed `mygo.Updater` builds with Ed25519 verification (`update-*.json` manifests and `.delta` incremental updates), authenticated `GH_TOKEN` delta lookups in CI, and tag-only signing guards for manual `workflow_dispatch` runs.
+
+### Fixed
+
+- **Installer Asset Priority & `.delta` Exclusion (`internal/updater`)**: Replaced first-match asset selection in `FindAsset` with format priority scoring so Windows selects NSIS `setup.exe` over `portable.zip`, Linux selects `.deb` over `.tar.gz`, and macOS selects `.dmg` over internal update archives, while excluding `.delta` binary patches from fallback downloads.
+- **Fail-Closed SHA-256 Verification & Cache Reuse (`internal/updater`, `internal/native`)**: Stopped silently skipping checksum verification when `SHA256SUMS.txt` is missing or unreachable, updated misleading verification copy, reused verified cached packages, and cleaned up stale cached version directories.
+- **MyGo Version Normalization & Relaunch Safety (`internal/native`)**: Stripped the leading `v` prefix passed to `mygo.App.SetVersion` so MyGo `.delta` matching and crash-rollback checks align with `mygo.json` versions; guarded `mygo.App.Relaunch()` and Windows installers against busy tasks and unsaved edits with visible error feedback inside the update dialog.
+- **System Proxy, Stall Protection & Update State Machine (`internal/updater`, `internal/native`)**: Routed update requests through `mygo/netproxy`, added HTTPS redirect checks on all endpoints, `ETag`/`If-None-Match` 304 caching, a 45s download stall timeout, 6-hour startup auto-check throttling, generation-guarded async updates, download retry controls, Show in Folder / platform install hints, and lightweight progress signal updates.
+
 ## [1.3.1] - 2026-12-13
 
 ### Fixed
@@ -168,7 +181,8 @@ First public release.
 - Merges treat a missing final newline as a change; merge output can be saved repeatedly.
 - `.reg` exports in UTF-16 with continued hex lines and ID3v2.4 tags are parsed correctly.
 
-[Unreleased]: https://github.com/jhzhang09/gocompare/compare/v1.3.1...HEAD
+[Unreleased]: https://github.com/jhzhang09/gocompare/compare/v1.3.2...HEAD
+[1.3.2]: https://github.com/jhzhang09/gocompare/compare/v1.3.1...v1.3.2
 [1.3.1]: https://github.com/jhzhang09/gocompare/compare/v1.3.0...v1.3.1
 [1.3.0]: https://github.com/jhzhang09/gocompare/compare/v1.2.0...v1.3.0
 [1.2.0]: https://github.com/jhzhang09/gocompare/compare/v1.1.0...v1.2.0
