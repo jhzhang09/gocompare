@@ -3,6 +3,7 @@ package updater
 
 import (
 	"bufio"
+	"cmp"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
@@ -19,20 +20,52 @@ import (
 	"runtime"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
+
+	"github.com/egoist/mygo/netproxy"
 )
 
 // DefaultReleaseURL 是 GitHub 最新发布的默认查询地址。
 const DefaultReleaseURL = "https://api.github.com/repos/jhzhang09/gocompare/releases/latest"
 
 // DefaultReleasesListURL 是 GitHub 发布列表的默认查询地址（用于接收预发布版本）。
-const DefaultReleasesListURL = "https://api.github.com/repos/jhzhang09/gocompare/releases?per_page=10"
+const DefaultReleasesListURL = "https://api.github.com/repos/jhzhang09/gocompare/releases?per_page=30"
 
 // MaxResponseBytes 限制单次元数据响应读取上限为 1 MiB。
 const MaxResponseBytes = 1 << 20
 
 // MaxDownloadBytes 限制单次安装包下载上限为 512 MiB。
 const MaxDownloadBytes = 512 << 20
+
+// DownloadStallTimeout 限制下载流连续无数据到达的最大等待时长。
+var DownloadStallTimeout = 45 * time.Second
+
+var errDownloadStalled = errors.New("download stalled: no data received")
+
+var (
+	updaterTransportOnce sync.Once
+	updaterTransport     *http.Transport
+)
+
+func httpTransport() *http.Transport {
+	updaterTransportOnce.Do(func() {
+		t := netproxy.Transport().Clone()
+		t.ResponseHeaderTimeout = 30 * time.Second
+		updaterTransport = t
+	})
+	return updaterTransport
+}
+
+func checkRedirect(req *http.Request, via []*http.Request) error {
+	if len(via) >= 10 {
+		return errors.New("too many redirects")
+	}
+	if safeDownloadURL(req.URL.String()) == "" {
+		return errors.New("refused non-HTTPS redirect")
+	}
+	return nil
+}
 
 // Release 代表远程发布的元数据。
 type Release struct {
@@ -64,6 +97,17 @@ type CheckResult struct {
 	ChecksumsURL   string   `json:"checksums_url,omitempty"`
 	ReleaseNotes   string   `json:"release_notes"`
 	Release        *Release `json:"release,omitempty"`
+	ETag           string   `json:"etag,omitempty"`
+	NotModified    bool     `json:"not_modified,omitempty"`
+}
+
+// CheckOptions 配置一次更新检查请求的可选参数。
+type CheckOptions struct {
+	APIURL             string
+	CurrentVersion     string
+	Product            Product
+	IncludePrereleases bool
+	ETag               string
 }
 
 // Product 区分发布中的产物类别：同一个 Release 同时包含桌面应用安装包和 CLI 压缩包。
@@ -79,35 +123,68 @@ const (
 // Check 查询远程发布地址，并与当前版本进行对比；下载地址按 product 选择对应产物。
 // 若 apiURL 为空，则默认使用 DefaultReleaseURL。
 func Check(ctx context.Context, apiURL string, currentVersion string, product Product) (*CheckResult, error) {
-	return CheckAll(ctx, apiURL, currentVersion, product, false)
+	return CheckWithOptions(ctx, CheckOptions{
+		APIURL:         apiURL,
+		CurrentVersion: currentVersion,
+		Product:        product,
+	})
 }
 
 // CheckAll 查询远程发布地址；当 includePrereleases 为真且使用默认地址时，
 // 会从发布列表中选择最高的非草稿语义化版本（含预发布版本）。
 func CheckAll(ctx context.Context, apiURL string, currentVersion string, product Product, includePrereleases bool) (*CheckResult, error) {
+	return CheckWithOptions(ctx, CheckOptions{
+		APIURL:             apiURL,
+		CurrentVersion:     currentVersion,
+		Product:            product,
+		IncludePrereleases: includePrereleases,
+	})
+}
+
+// CheckWithOptions 执行带条件缓存头（ETag）和协议校验的更新检查请求。
+func CheckWithOptions(ctx context.Context, opts CheckOptions) (*CheckResult, error) {
+	apiURL := opts.APIURL
 	useList := false
 	if apiURL == "" {
-		if includePrereleases {
+		if opts.IncludePrereleases {
 			apiURL = DefaultReleasesListURL
 			useList = true
 		} else {
 			apiURL = DefaultReleaseURL
 		}
 	}
+	if safeDownloadURL(apiURL) == "" {
+		return nil, errors.New("refused non-HTTPS update URL")
+	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, apiURL, nil)
 	if err != nil {
 		return nil, fmt.Errorf("create update request: %w", err)
 	}
-	req.Header.Set("User-Agent", "GoCompare/"+currentVersion)
+	req.Header.Set("User-Agent", "GoCompare/"+opts.CurrentVersion)
 	req.Header.Set("Accept", "application/vnd.github.v3+json")
+	if etag := strings.TrimSpace(opts.ETag); etag != "" {
+		req.Header.Set("If-None-Match", etag)
+	}
 
-	client := &http.Client{Timeout: 15 * time.Second}
+	client := &http.Client{
+		Timeout:       15 * time.Second,
+		Transport:     httpTransport(),
+		CheckRedirect: checkRedirect,
+	}
 	resp, err := client.Do(req)
 	if err != nil {
 		return nil, fmt.Errorf("fetch update info: %w", err)
 	}
 	defer resp.Body.Close()
 
+	respETag := strings.TrimSpace(resp.Header.Get("ETag"))
+	if resp.StatusCode == http.StatusNotModified {
+		return &CheckResult{
+			CurrentVersion: opts.CurrentVersion,
+			ETag:           cmp.Or(respETag, strings.TrimSpace(opts.ETag)),
+			NotModified:    true,
+		}, nil
+	}
 	if resp.StatusCode != http.StatusOK {
 		return nil, fmt.Errorf("unexpected status %d from update server", resp.StatusCode)
 	}
@@ -124,9 +201,13 @@ func CheckAll(ctx context.Context, apiURL string, currentVersion string, product
 		if err := json.Unmarshal(data, &list); err != nil {
 			return nil, fmt.Errorf("parse releases JSON: %w", err)
 		}
-		best, ok := pickHighestRelease(list, includePrereleases)
+		best, ok := pickHighestRelease(list, opts.IncludePrereleases)
 		if !ok {
-			return &CheckResult{CurrentVersion: currentVersion, LatestVersion: currentVersion}, nil
+			return &CheckResult{
+				CurrentVersion: opts.CurrentVersion,
+				LatestVersion:  opts.CurrentVersion,
+				ETag:           respETag,
+			}, nil
 		}
 		rel = best
 	} else {
@@ -135,7 +216,9 @@ func CheckAll(ctx context.Context, apiURL string, currentVersion string, product
 		}
 	}
 
-	return buildCheckResult(&rel, currentVersion, product), nil
+	res := buildCheckResult(&rel, opts.CurrentVersion, opts.Product)
+	res.ETag = respETag
+	return res, nil
 }
 
 func pickHighestRelease(list []Release, includePrereleases bool) (Release, bool) {
@@ -235,16 +318,9 @@ func FetchExpectedSHA256(ctx context.Context, checksumsURL, assetName string) (s
 	}
 	req.Header.Set("User-Agent", "GoCompare-Updater")
 	client := &http.Client{
-		Timeout: 15 * time.Second,
-		CheckRedirect: func(req *http.Request, via []*http.Request) error {
-			if len(via) >= 10 {
-				return errors.New("too many redirects")
-			}
-			if safeDownloadURL(req.URL.String()) == "" {
-				return errors.New("refused non-HTTPS redirect")
-			}
-			return nil
-		},
+		Timeout:       15 * time.Second,
+		Transport:     httpTransport(),
+		CheckRedirect: checkRedirect,
 	}
 	resp, err := client.Do(req)
 	if err != nil {
@@ -286,6 +362,41 @@ func ParseChecksum(content, assetName string) (string, error) {
 	return "", fmt.Errorf("checksum not found for %s", want)
 }
 
+// VerifyFileSHA256 校验本地已有常规文件的 SHA-256 是否与期望值一致（用于安全复用本地缓存）。
+func VerifyFileSHA256(filePath, expectedSHA256 string) (bool, error) {
+	expected := strings.ToLower(strings.TrimSpace(expectedSHA256))
+	if len(expected) != 64 {
+		return false, nil
+	}
+	if _, err := hex.DecodeString(expected); err != nil {
+		return false, nil
+	}
+	info, err := os.Lstat(filePath)
+	if err != nil {
+		if os.IsNotExist(err) {
+			return false, nil
+		}
+		return false, err
+	}
+	if !info.Mode().IsRegular() || info.Size() > MaxDownloadBytes {
+		return false, nil
+	}
+	f, err := os.Open(filePath)
+	if err != nil {
+		return false, err
+	}
+	defer f.Close()
+	h := sha256.New()
+	n, err := io.Copy(h, io.LimitReader(f, MaxDownloadBytes+1))
+	if err != nil {
+		return false, err
+	}
+	if n > MaxDownloadBytes {
+		return false, nil
+	}
+	return hex.EncodeToString(h.Sum(nil)) == expected, nil
+}
+
 // DownloadAsset 将更新产物安全下载至 destDir/filename，实时汇报进度并在完成后校验 SHA-256。
 func DownloadAsset(ctx context.Context, downloadURL, destDir, filename, expectedSHA256 string, onProgress func(downloaded, total int64)) (string, error) {
 	if safeDownloadURL(downloadURL) == "" {
@@ -298,24 +409,22 @@ func DownloadAsset(ctx context.Context, downloadURL, destDir, filename, expected
 	if err := os.MkdirAll(destDir, 0o755); err != nil {
 		return "", fmt.Errorf("create download directory: %w", err)
 	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, downloadURL, nil)
+	dlCtx, dlCancel := context.WithCancelCause(ctx)
+	defer dlCancel(nil)
+	req, err := http.NewRequestWithContext(dlCtx, http.MethodGet, downloadURL, nil)
 	if err != nil {
 		return "", fmt.Errorf("create download request: %w", err)
 	}
 	req.Header.Set("User-Agent", "GoCompare-Updater")
 	client := &http.Client{
-		CheckRedirect: func(req *http.Request, via []*http.Request) error {
-			if len(via) >= 10 {
-				return errors.New("too many redirects")
-			}
-			if safeDownloadURL(req.URL.String()) == "" {
-				return errors.New("refused non-HTTPS redirect")
-			}
-			return nil
-		},
+		Transport:     httpTransport(),
+		CheckRedirect: checkRedirect,
 	}
 	resp, err := client.Do(req)
 	if err != nil {
+		if ctx.Err() != nil {
+			return "", ctx.Err()
+		}
 		return "", fmt.Errorf("download update: %w", err)
 	}
 	defer resp.Body.Close()
@@ -324,6 +433,15 @@ func DownloadAsset(ctx context.Context, downloadURL, destDir, filename, expected
 	}
 	if resp.ContentLength > MaxDownloadBytes {
 		return "", fmt.Errorf("update asset exceeds %d bytes limit", MaxDownloadBytes)
+	}
+
+	stallTimeout := DownloadStallTimeout
+	var stallTimer *time.Timer
+	if stallTimeout > 0 {
+		stallTimer = time.AfterFunc(stallTimeout, func() {
+			dlCancel(errDownloadStalled)
+		})
+		defer stallTimer.Stop()
 	}
 
 	finalPath := filepath.Join(destDir, base)
@@ -350,8 +468,15 @@ func DownloadAsset(ctx context.Context, downloadURL, destDir, filename, expected
 			_ = f.Close()
 			return "", err
 		}
+		if errors.Is(context.Cause(dlCtx), errDownloadStalled) {
+			_ = f.Close()
+			return "", errDownloadStalled
+		}
 		n, rerr := resp.Body.Read(buf)
 		if n > 0 {
+			if stallTimer != nil {
+				stallTimer.Reset(stallTimeout)
+			}
 			downloaded += int64(n)
 			if downloaded > MaxDownloadBytes {
 				_ = f.Close()
@@ -372,8 +497,17 @@ func DownloadAsset(ctx context.Context, downloadURL, destDir, filename, expected
 		}
 		if rerr != nil {
 			_ = f.Close()
+			if errors.Is(context.Cause(dlCtx), errDownloadStalled) {
+				return "", errDownloadStalled
+			}
+			if err := ctx.Err(); err != nil {
+				return "", err
+			}
 			return "", fmt.Errorf("read update stream: %w", rerr)
 		}
+	}
+	if stallTimer != nil {
+		stallTimer.Stop()
 	}
 	if onProgress != nil {
 		onProgress(downloaded, total)
@@ -525,19 +659,22 @@ var osAliases = map[string][]string{
 	"linux":   {"linux"},
 }
 
-// skipAssetSuffixes 是校验和、签名、SBOM 等附属文件，不能作为下载包。
-var skipAssetSuffixes = []string{".sha256", ".sha512", ".sig", ".asc", ".pem", ".sbom", ".spdx", ".json", ".txt", ".intoto.jsonl"}
+// skipAssetSuffixes 是校验和、签名、SBOM、增量补丁等附属文件，不能作为完整安装包下载。
+var skipAssetSuffixes = []string{".sha256", ".sha512", ".sig", ".asc", ".pem", ".sbom", ".spdx", ".json", ".txt", ".intoto.jsonl", ".delta"}
 
 // extOS 是安装包格式本身隐含的平台：dmg、deb 的文件名里不一定带系统名。
-var extOS = map[string]string{".dmg": "darwin", ".pkg": "darwin", ".deb": "linux", ".rpm": "linux", ".exe": "windows", ".msi": "windows"}
+var extOS = map[string]string{".dmg": "darwin", ".pkg": "darwin", ".deb": "linux", ".rpm": "linux", ".appimage": "linux", ".exe": "windows", ".msi": "windows"}
 
-// FindAsset 按照产物类别、OS 和架构在产物列表中查找对应的下载包。
+// FindAsset 按照产物类别、OS 和架构在产物列表中选择优先级最高的下载包。
 // 名称按非字母数字切分成词后整词匹配，避免 "arm" 误中 "arm64"；
-// 名称里没有任何架构词的 macOS 包（universal dmg）视为适用所有架构。
+// 名称里没有任何架构词的 macOS 包（universal dmg）视为适用所有架构；
+// 同一平台存在多种包格式时优先匹配安装程序（如 setup .exe 优于 portable .zip，.deb 优于 .tar.gz，.dmg 优于 .tar.gz）。
 func FindAsset(assets []Asset, goos, goarch string, product Product) *Asset {
 	goos = strings.ToLower(goos)
 	wantOS := aliases(osAliases, goos)
 	wantArch := aliases(archAliases, strings.ToLower(goarch))
+	var best *Asset
+	bestScore := -1
 	for i := range assets {
 		name := strings.ToLower(assets[i].Name)
 		skip := false
@@ -559,13 +696,101 @@ func FindAsset(assets []Asset, goos, goarch string, product Product) *Asset {
 		if words["cli"] != (product == ProductCLI) {
 			continue
 		}
-		osOK := anyWord(words, wantOS) || extOS[path.Ext(name)] == goos
-		archOK := anyWord(words, wantArch) || (goos == "darwin" && !hasArch(words))
-		if osOK && archOK {
-			return &assets[i]
+		ext := assetExt(name)
+		osOK := anyWord(words, wantOS) || extOS[ext] == goos
+		exactArch := anyWord(words, wantArch)
+		archOK := exactArch || (goos == "darwin" && !hasArch(words))
+		if !osOK || !archOK {
+			continue
+		}
+		score := assetPriority(ext, words, goos, product, exactArch)
+		if score > bestScore {
+			bestScore = score
+			best = &assets[i]
 		}
 	}
-	return nil
+	return best
+}
+
+func assetExt(name string) string {
+	for _, ext := range []string{".tar.gz", ".tar.xz", ".tgz"} {
+		if strings.HasSuffix(name, ext) {
+			return ext
+		}
+	}
+	return path.Ext(name)
+}
+
+func assetPriority(ext string, words map[string]bool, goos string, product Product, exactArch bool) int {
+	score := 10
+	if product == ProductCLI {
+		switch goos {
+		case "windows":
+			switch ext {
+			case ".zip":
+				score = 100
+			case ".tar.gz", ".tgz":
+				score = 60
+			default:
+				score = 20
+			}
+		default:
+			switch ext {
+			case ".tar.gz", ".tgz":
+				score = 100
+			case ".zip":
+				score = 60
+			default:
+				score = 20
+			}
+		}
+	} else {
+		switch goos {
+		case "darwin":
+			switch ext {
+			case ".dmg":
+				score = 100
+			case ".pkg":
+				score = 90
+			case ".zip":
+				score = 50
+			case ".tar.gz", ".tgz":
+				score = 20
+			}
+		case "windows":
+			switch ext {
+			case ".msi":
+				score = 100
+			case ".exe":
+				if words["setup"] || words["installer"] {
+					score = 100
+				} else {
+					score = 90
+				}
+			case ".zip":
+				score = 60
+			case ".tar.gz", ".tgz":
+				score = 20
+			}
+		case "linux":
+			switch ext {
+			case ".deb":
+				score = 100
+			case ".rpm":
+				score = 95
+			case ".appimage":
+				score = 90
+			case ".tar.gz", ".tgz":
+				score = 60
+			case ".zip":
+				score = 50
+			}
+		}
+	}
+	if exactArch {
+		score += 5
+	}
+	return score
 }
 
 func aliases(table map[string][]string, key string) []string {

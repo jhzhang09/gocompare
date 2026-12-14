@@ -12,8 +12,11 @@ import (
 	"runtime"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"testing"
+	"time"
 
+	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/ui"
 	"gocompare/internal/config"
 	"gocompare/internal/i18n"
@@ -329,5 +332,377 @@ func TestSettingsModalScrollbarClearanceAndI18n(t *testing.T) {
 		if err := png.Encode(f, tt.Image()); err != nil {
 			t.Fatalf("encode snapshot png: %v", err)
 		}
+	}
+}
+
+func TestNormalizeMygoVersion(t *testing.T) {
+	cases := []struct {
+		in, want string
+	}{
+		{"v1.3.1", "1.3.1"},
+		{"V1.3.1-rc.1", "1.3.1-rc.1"},
+		{"1.3.1", "1.3.1"},
+		{"dev", ""},
+		{"", ""},
+	}
+	for _, tc := range cases {
+		if got := normalizeMygoVersion(tc.in); got != tc.want {
+			t.Errorf("normalizeMygoVersion(%q) = %q, want %q", tc.in, got, tc.want)
+		}
+	}
+}
+
+func TestInAppUpdateFailClosedWithoutChecksums(t *testing.T) {
+	i18n.SetLanguage(i18n.ZhCN)
+	t.Cleanup(func() { i18n.SetLanguage(i18n.ZhCN) })
+
+	payload := []byte("gocompare-v99-installer-binary")
+	sum := sha256.Sum256(payload)
+	wantHash := hex.EncodeToString(sum[:])
+	assetName := mockAssetForCurrentPlatform()
+
+	// Case 1: 发布产物缺少 SHA256SUMS.txt 时必须拒绝无校验下载。
+	var srvNoSum *httptest.Server
+	var dlHitsNoSum atomic.Int32
+	srvNoSum = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/releases":
+			_ = json.NewEncoder(w).Encode(updater.Release{
+				TagName: "v99.0.0",
+				HTMLURL: "https://github.com/jhzhang09/gocompare/releases/tag/v99.0.0",
+				Assets: []updater.Asset{
+					{Name: assetName, Size: int64(len(payload)), BrowserDownloadURL: srvNoSum.URL + "/download/" + assetName},
+				},
+			})
+		case "/download/" + assetName:
+			dlHitsNoSum.Add(1)
+			_, _ = w.Write(payload)
+		}
+	}))
+	defer srvNoSum.Close()
+
+	a := &workspaceState{
+		kind:        kindScratch,
+		updateState: updateState{updateOpen: true, updateDownloadDir: t.TempDir()},
+	}
+	a.ensureScratch()
+	a.checkForUpdates(srvNoSum.URL + "/releases")
+	a.startInAppUpdate()
+	if a.updatePhase != updateError || a.updateStatus != i18n.T("update.checksumMissing") {
+		t.Fatalf("expected fail-closed checksumMissing error, got phase=%d status=%q", a.updatePhase, a.updateStatus)
+	}
+	if dlHitsNoSum.Load() != 0 || a.updateInstalledPath != "" {
+		t.Fatalf("download must not run when SHA256SUMS.txt is missing (hits=%d path=%q)", dlHitsNoSum.Load(), a.updateInstalledPath)
+	}
+
+	// Case 2: SHA256SUMS.txt 拉取返回 HTTP 500 时中止下载并提供重试按钮，恢复后点击重试可成功完成。
+	var failSums atomic.Bool
+	failSums.Store(true)
+	var srvRecover *httptest.Server
+	srvRecover = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/releases":
+			_ = json.NewEncoder(w).Encode(updater.Release{
+				TagName: "v99.0.0",
+				HTMLURL: "https://github.com/jhzhang09/gocompare/releases/tag/v99.0.0",
+				Assets: []updater.Asset{
+					{Name: assetName, Size: int64(len(payload)), BrowserDownloadURL: srvRecover.URL + "/download/" + assetName},
+					{Name: "SHA256SUMS.txt", BrowserDownloadURL: srvRecover.URL + "/SHA256SUMS.txt"},
+				},
+			})
+		case "/SHA256SUMS.txt":
+			if failSums.Load() {
+				w.WriteHeader(http.StatusInternalServerError)
+				return
+			}
+			_, _ = w.Write([]byte(wantHash + "  " + assetName + "\n"))
+		case "/download/" + assetName:
+			w.Header().Set("Content-Length", strconv.Itoa(len(payload)))
+			_, _ = w.Write(payload)
+		}
+	}))
+	defer srvRecover.Close()
+
+	b := &workspaceState{
+		kind:        kindScratch,
+		updateState: updateState{updateOpen: true, updateDownloadDir: t.TempDir()},
+	}
+	b.ensureScratch()
+	tt := ui.NewTester(b.view, 1380, 880)
+	tt.Frame()
+
+	b.checkForUpdates(srvRecover.URL + "/releases")
+	tt.Frame()
+	if err := tt.Click(i18n.T("update.downloadNow")); err != nil {
+		t.Fatalf("click downloadNow: %v", err)
+	}
+	tt.Frame()
+	if b.updatePhase != updateError || b.updateErrKind != updateErrDownload {
+		t.Fatalf("expected download error on checksum HTTP 500, got phase=%d errKind=%d status=%q", b.updatePhase, b.updateErrKind, b.updateStatus)
+	}
+	if !tt.HasText(i18n.T("update.retryDownload")) {
+		t.Fatalf("expected retryDownload button on download error, texts=%v", tt.Texts())
+	}
+
+	failSums.Store(false)
+	if err := tt.Click(i18n.T("update.retryDownload")); err != nil {
+		t.Fatalf("click retryDownload: %v", err)
+	}
+	tt.Frame()
+	if b.updatePhase != updateReadyInstaller || !b.updateChecksumOK {
+		t.Fatalf("expected retry to succeed into updateReadyInstaller, got phase=%d checksumOK=%v status=%q", b.updatePhase, b.updateChecksumOK, b.updateStatus)
+	}
+}
+
+func TestInAppUpdateSilentCheckErrorAndThrottle(t *testing.T) {
+	i18n.SetLanguage(i18n.ZhCN)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusServiceUnavailable)
+	}))
+	defer srv.Close()
+
+	prevTime := "2026-12-13T10:00:00Z"
+	a := &workspaceState{
+		updateState: updateState{
+			updatePhase:     updateIdle,
+			lastUpdateCheck: prevTime,
+		},
+	}
+	a.checkForUpdatesWithMode(srv.URL, true)
+	if a.updatePhase != updateIdle || a.updateStatus != "" || a.lastUpdateCheck != prevTime {
+		t.Fatalf("silent failure polluted state: phase=%d status=%q last=%q", a.updatePhase, a.updateStatus, a.lastUpdateCheck)
+	}
+
+	now := time.Date(2026, 12, 13, 12, 0, 0, 0, time.UTC)
+	if !a.shouldSkipAutoCheck(now) {
+		t.Fatal("expected shouldSkipAutoCheck=true within autoCheckInterval")
+	}
+	if a.shouldSkipAutoCheck(now.Add(autoCheckInterval)) {
+		t.Fatal("expected shouldSkipAutoCheck=false once autoCheckInterval elapsed")
+	}
+}
+
+func TestInAppUpdateRecheckClearsStaleFields(t *testing.T) {
+	i18n.SetLanguage(i18n.ZhCN)
+	assetName := mockAssetForCurrentPlatform()
+	var failCheck atomic.Bool
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if failCheck.Load() {
+			w.WriteHeader(http.StatusBadGateway)
+			return
+		}
+		_ = json.NewEncoder(w).Encode(updater.Release{
+			TagName: "v99.0.0",
+			Body:    "New notes",
+			HTMLURL: "https://github.com/jhzhang09/gocompare/releases/tag/v99.0.0",
+			Assets: []updater.Asset{
+				{Name: assetName, Size: 2048, BrowserDownloadURL: "https://example.com/" + assetName},
+			},
+		})
+	}))
+	defer srv.Close()
+
+	a := &workspaceState{}
+	a.checkForUpdates(srv.URL)
+	if a.updateLatestVer != "v99.0.0" || a.updateAssetName != assetName || a.updateNotes == "" {
+		t.Fatalf("unexpected initial check state: ver=%q asset=%q notes=%q", a.updateLatestVer, a.updateAssetName, a.updateNotes)
+	}
+
+	failCheck.Store(true)
+	a.checkForUpdates(srv.URL)
+	if a.updatePhase != updateError || a.updateErrKind != updateErrCheck {
+		t.Fatalf("expected updateError(check), got phase=%d kind=%d", a.updatePhase, a.updateErrKind)
+	}
+	if a.updateLatestVer != "" || a.updateNotes != "" || a.updateAssetName != "" || a.updateURL != "" {
+		t.Fatalf("stale fields survived re-check: ver=%q notes=%q asset=%q url=%q", a.updateLatestVer, a.updateNotes, a.updateAssetName, a.updateURL)
+	}
+}
+
+func TestInAppUpdateCacheReuse(t *testing.T) {
+	i18n.SetLanguage(i18n.ZhCN)
+	payload := []byte("cached-installer-bytes")
+	sum := sha256.Sum256(payload)
+	wantHash := hex.EncodeToString(sum[:])
+	assetName := mockAssetForCurrentPlatform()
+
+	dlDir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dlDir, assetName), payload, 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	var downloadHits atomic.Int32
+	var srv *httptest.Server
+	srv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/releases":
+			_ = json.NewEncoder(w).Encode(updater.Release{
+				TagName: "v99.0.0",
+				HTMLURL: "https://github.com/jhzhang09/gocompare/releases/tag/v99.0.0",
+				Assets: []updater.Asset{
+					{Name: assetName, Size: int64(len(payload)), BrowserDownloadURL: srv.URL + "/download/" + assetName},
+					{Name: "SHA256SUMS.txt", BrowserDownloadURL: srv.URL + "/SHA256SUMS.txt"},
+				},
+			})
+		case "/SHA256SUMS.txt":
+			_, _ = w.Write([]byte(wantHash + "  " + assetName + "\n"))
+		case "/download/" + assetName:
+			downloadHits.Add(1)
+			_, _ = w.Write(payload)
+		}
+	}))
+	defer srv.Close()
+
+	a := &workspaceState{
+		kind: kindScratch,
+		updateState: updateState{
+			updateOpen:        true,
+			updateDownloadDir: dlDir,
+		},
+	}
+	a.ensureScratch()
+	a.checkForUpdates(srv.URL + "/releases")
+	a.startInAppUpdate()
+
+	if downloadHits.Load() != 0 {
+		t.Fatalf("expected cached package reuse with 0 downloads, got %d hits", downloadHits.Load())
+	}
+	if a.updatePhase != updateReadyInstaller || !a.updateChecksumOK || a.updateInstalledPath != filepath.Join(dlDir, assetName) {
+		t.Fatalf("unexpected cache reuse state: phase=%d ok=%v path=%q", a.updatePhase, a.updateChecksumOK, a.updateInstalledPath)
+	}
+}
+
+func TestInAppUpdateRelaunchGuardsDirtyAndBusy(t *testing.T) {
+	i18n.SetLanguage(i18n.ZhCN)
+	a := &workspaceState{
+		kind: kindScratch,
+		busy: true,
+		updateState: updateState{
+			updateOpen:         true,
+			updatePhase:        updateReadyRelaunch,
+			updateSignedEngine: true,
+			updateLatestVer:    "v99.0.0",
+			updateMygoUpdate:   &mygo.Update{Version: "99.0.0"},
+		},
+	}
+	a.ensureScratch()
+	tt := ui.NewTester(a.view, 1380, 880)
+	tt.Frame()
+
+	a.applyDownloadedUpdate()
+	tt.Frame()
+	if a.updateActionErr != i18n.T("status.closeBusy") || !tt.HasText(i18n.T("status.closeBusy")) {
+		t.Fatalf("expected busy error in updateModal, got err=%q texts=%v", a.updateActionErr, tt.Texts())
+	}
+
+	a.busy = false
+	a.updateActionErr = ""
+	a.scratchPanes[0].buffer.Set("unsaved scratch edits\n")
+	if !a.scratchUnsaved() {
+		t.Fatal("expected scratchUnsaved() to be true")
+	}
+
+	a.applyDownloadedUpdate()
+	if a.updateOpen || !a.confirm || a.pending == nil {
+		t.Fatalf("expected confirm dialog on unsaved relaunch, got open=%v confirm=%v pending=%v", a.updateOpen, a.confirm, a.pending != nil)
+	}
+	a.pending()
+	if !a.forceRelaunch {
+		t.Fatal("expected confirmed pending relaunch callback to set forceRelaunch=true")
+	}
+}
+
+func TestUpdateModalButtonBoundsZhAndEn(t *testing.T) {
+	t.Cleanup(func() { i18n.SetLanguage(i18n.ZhCN) })
+
+	for _, lang := range []i18n.Language{i18n.ZhCN, i18n.EnUS} {
+		i18n.SetLanguage(lang)
+		t.Run(string(lang), func(t *testing.T) {
+			checkButtons := func(tt *ui.Tester, labels []string) {
+				t.Helper()
+				dialogRect, ok := tt.Find(i18n.T("update.title"))
+				if !ok {
+					t.Fatalf("update dialog not found (lang=%s)", lang)
+				}
+				findButton := func(label string) (ui.Rect, bool) {
+					var best ui.Rect
+					found := false
+					for _, node := range tt.Access().Nodes {
+						if node.Label == label && node.Bounds.W > 0 && node.Bounds.H > 0 {
+							r := ui.Rect{
+								X: float32(node.Bounds.X),
+								Y: float32(node.Bounds.Y),
+								W: float32(node.Bounds.W),
+								H: float32(node.Bounds.H),
+							}
+							if r.Y >= dialogRect.Y && r.Y <= dialogRect.Y+dialogRect.H && (!found || r.Y > best.Y) {
+								best = r
+								found = true
+							}
+						}
+					}
+					return best, found
+				}
+				var prev ui.Rect
+				for i, label := range labels {
+					r, found := findButton(label)
+					if !found {
+						t.Fatalf("button %q not found (lang=%s, texts=%v)", label, lang, tt.Texts())
+					}
+					if r.X < dialogRect.X+12 || r.X+r.W > dialogRect.X+dialogRect.W-12 || r.Y < dialogRect.Y || r.Y+r.H > dialogRect.Y+dialogRect.H {
+						t.Fatalf("button %q rect %+v escapes dialog %+v", label, r, dialogRect)
+					}
+					if i > 0 && prev.X+prev.W > r.X+0.5 {
+						t.Fatalf("button %q (%+v) overlaps previous button (%+v)", label, r, prev)
+					}
+					prev = r
+				}
+			}
+
+			a := &workspaceState{
+				kind: kindScratch,
+				updateState: updateState{
+					updateOpen:       true,
+					updatePhase:      updateAvailable,
+					updateLatestVer:  "v99.0.0",
+					updateNotes:      "## Notes\n- Item",
+					updateURL:        "https://example.com/gocompare-99.0.0.dmg",
+					updateReleaseURL: "https://github.com/jhzhang09/gocompare/releases/tag/v99.0.0",
+					updateAssetName:  "gocompare-99.0.0.dmg",
+				},
+			}
+			a.ensureScratch()
+			tt := ui.NewTester(a.view, 1380, 880)
+			tt.Frame()
+			checkButtons(tt, []string{
+				i18n.T("update.skipVersion"),
+				i18n.T("update.openReleasePage"),
+				i18n.T("update.remindLater"),
+				i18n.T("update.downloadNow"),
+			})
+
+			a.updatePhase = updateReadyInstaller
+			a.updateInstalledPath = filepath.Join(t.TempDir(), "gocompare-99.0.0.dmg")
+			a.updateChecksumOK = true
+			a.updateStatus = i18n.TArgs("update.readyInstaller", "gocompare-99.0.0.dmg")
+			a.sync()
+			tt.Frame()
+			checkButtons(tt, []string{
+				i18n.T("update.showInFolder"),
+				i18n.T("settings.close"),
+				i18n.T("update.openInstaller"),
+			})
+
+			a.updatePhase = updateError
+			a.updateErrKind = updateErrDownload
+			a.updateStatus = i18n.T("update.downloadFailed") + ": timeout"
+			a.sync()
+			tt.Frame()
+			checkButtons(tt, []string{
+				i18n.T("update.openReleasePage"),
+				i18n.T("settings.checkUpdate"),
+				i18n.T("settings.close"),
+				i18n.T("update.retryDownload"),
+			})
+		})
 	}
 }

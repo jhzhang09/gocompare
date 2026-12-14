@@ -1134,6 +1134,9 @@ func (a *workspaceState) openExternalURL(url string) {
 	}
 	if err := mygo.Shell.OpenExternal(url); err != nil {
 		a.err = err.Error()
+		if a.updateOpen {
+			a.updateActionErr = err.Error()
+		}
 		a.sync()
 	}
 }
@@ -1306,8 +1309,14 @@ func (a *workspaceState) settingsModal() {
 										a.sync()
 									})
 							}
-							compactBtn(i18n.T("settings.checkUpdate"), iconSync, btnSecondary, a.updateChecking).
+							busyCheck := a.updateChecking || a.updatePhase == updateDownloading || a.updatePhase == updateVerifying
+							compactBtn(i18n.T("settings.checkUpdate"), iconSync, btnSecondary, busyCheck).
 								OnClick(func() {
+									if a.updatePhase == updateReadyRelaunch || a.updatePhase == updateReadyInstaller {
+										a.settingsOpen = false
+										a.openUpdateDialogAndCheck()
+										return
+									}
 									a.checkForUpdates("")
 								})
 						})

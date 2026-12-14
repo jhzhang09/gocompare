@@ -485,7 +485,9 @@ func Run(args []string) error {
 	}
 
 	mygo.App.SetName("GoCompare")
-	mygo.App.SetVersion(brand.AppVersion())
+	if v := normalizeMygoVersion(brand.AppVersion()); v != "" {
+		mygo.App.SetVersion(v)
+	}
 	var iconErr error
 	mygo.App.WhenReady(func() {
 		// darwin 的 Window.SetIcon 不改变图标。Dock.SetIcon 才会把应用图标换成这张 PNG。
@@ -522,6 +524,9 @@ func Run(args []string) error {
 		a.win = a.createMainWindow()
 		a.installMenu()
 		a.win.OnClose(func(e *mygo.CloseEvent) {
+			if a.forceRelaunch {
+				return
+			}
 			if a.busy {
 				e.PreventDefault()
 				a.message = i18n.T("status.closeBusy")
@@ -619,6 +624,14 @@ func (a *workspaceState) publish(fn func()) {
 			fn()
 			a.sync()
 		})
+	}
+}
+
+func (a *workspaceState) runOnUI(fn func()) {
+	if a.win == nil {
+		fn()
+	} else {
+		a.win.Update(fn)
 	}
 }
 func (a *workspaceState) job(fn func(context.Context)) {

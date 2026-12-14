@@ -5,9 +5,11 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"testing"
@@ -317,5 +319,171 @@ func TestDownloadAssetAndChecksumVerification(t *testing.T) {
 	cancel()
 	if _, err := DownloadAsset(ctx, ts.URL+"/pkg.tar.gz", t.TempDir(), "pkg.tar.gz", "", nil); err == nil {
 		t.Fatal("expected error on canceled context")
+	}
+}
+
+func TestFindAssetRealReleaseOrderAndDeltaExclusion(t *testing.T) {
+	// 与 v1.3.1 GitHub Release 返回的字母顺序完全一致，并混入启用 MyGo 签名更新后的 .delta 与内部 .tar.gz。
+	assets := []Asset{
+		{Name: "SHA256SUMS.txt"},
+		{Name: "gocompare-1.3.0-to-1.3.1-darwin-universal.delta"},
+		{Name: "gocompare-1.3.0-to-1.3.1-linux-amd64.delta"},
+		{Name: "gocompare-1.3.0-to-1.3.1-windows-amd64.delta"},
+		{Name: "gocompare-1.3.1-darwin-universal.tar.gz"},
+		{Name: "gocompare-1.3.1-linux-amd64.tar.gz"},
+		{Name: "gocompare-1.3.1-linux-arm64.tar.gz"},
+		{Name: "gocompare-1.3.1-windows-amd64-portable.zip"},
+		{Name: "gocompare-1.3.1-windows-amd64.tar.gz"},
+		{Name: "gocompare-1.3.1-windows-arm64-portable.zip"},
+		{Name: "gocompare-1.3.1.dmg"},
+		{Name: "gocompare-cli_1.3.1_darwin_amd64.tar.gz"},
+		{Name: "gocompare-cli_1.3.1_darwin_arm64.tar.gz"},
+		{Name: "gocompare-cli_1.3.1_linux_amd64.tar.gz"},
+		{Name: "gocompare-cli_1.3.1_linux_arm64.tar.gz"},
+		{Name: "gocompare-cli_1.3.1_windows_amd64.zip"},
+		{Name: "gocompare-cli_1.3.1_windows_arm64.zip"},
+		{Name: "gocompare-setup-1.3.1-amd64.exe"},
+		{Name: "gocompare-setup-1.3.1-arm64.exe"},
+		{Name: "gocompare_1.3.1_amd64.deb"},
+		{Name: "gocompare_1.3.1_arm64.deb"},
+	}
+
+	cases := []struct {
+		goos, goarch string
+		product      Product
+		want         string
+	}{
+		{"windows", "amd64", ProductApp, "gocompare-setup-1.3.1-amd64.exe"},
+		{"windows", "arm64", ProductApp, "gocompare-setup-1.3.1-arm64.exe"},
+		{"linux", "amd64", ProductApp, "gocompare_1.3.1_amd64.deb"},
+		{"linux", "arm64", ProductApp, "gocompare_1.3.1_arm64.deb"},
+		{"darwin", "arm64", ProductApp, "gocompare-1.3.1.dmg"},
+		{"darwin", "amd64", ProductApp, "gocompare-1.3.1.dmg"},
+		{"darwin", "arm64", ProductCLI, "gocompare-cli_1.3.1_darwin_arm64.tar.gz"},
+		{"darwin", "amd64", ProductCLI, "gocompare-cli_1.3.1_darwin_amd64.tar.gz"},
+		{"linux", "amd64", ProductCLI, "gocompare-cli_1.3.1_linux_amd64.tar.gz"},
+		{"linux", "arm64", ProductCLI, "gocompare-cli_1.3.1_linux_arm64.tar.gz"},
+		{"windows", "amd64", ProductCLI, "gocompare-cli_1.3.1_windows_amd64.zip"},
+		{"windows", "arm64", ProductCLI, "gocompare-cli_1.3.1_windows_arm64.zip"},
+	}
+	for _, tc := range cases {
+		got := FindAsset(assets, tc.goos, tc.goarch, tc.product)
+		if got == nil || got.Name != tc.want {
+			t.Errorf("%s/%s product=%d got %+v, want %s", tc.goos, tc.goarch, tc.product, got, tc.want)
+		}
+	}
+}
+
+func TestCheckWithOptionsETagNotModified(t *testing.T) {
+	var seenIfNoneMatch string
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		seenIfNoneMatch = r.Header.Get("If-None-Match")
+		if seenIfNoneMatch == `"v1.5.0-etag"` {
+			w.Header().Set("ETag", `"v1.5.0-etag"`)
+			w.WriteHeader(http.StatusNotModified)
+			return
+		}
+		w.Header().Set("ETag", `"v1.5.0-etag"`)
+		_ = json.NewEncoder(w).Encode(Release{
+			TagName: "v1.5.0",
+			HTMLURL: "https://github.com/jhzhang09/gocompare/releases/tag/v1.5.0",
+		})
+	}))
+	defer ts.Close()
+
+	first, err := CheckWithOptions(context.Background(), CheckOptions{
+		APIURL:         ts.URL,
+		CurrentVersion: "v1.4.0",
+		Product:        ProductApp,
+	})
+	if err != nil {
+		t.Fatalf("first CheckWithOptions failed: %v", err)
+	}
+	if first.ETag != `"v1.5.0-etag"` || first.NotModified || !first.HasUpdate {
+		t.Fatalf("unexpected first check result: %+v", first)
+	}
+
+	second, err := CheckWithOptions(context.Background(), CheckOptions{
+		APIURL:         ts.URL,
+		CurrentVersion: "v1.4.0",
+		Product:        ProductApp,
+		ETag:           first.ETag,
+	})
+	if err != nil {
+		t.Fatalf("second CheckWithOptions failed: %v", err)
+	}
+	if seenIfNoneMatch != `"v1.5.0-etag"` || !second.NotModified || second.ETag != `"v1.5.0-etag"` {
+		t.Fatalf("expected 304 NotModified with ETag preserved, got %+v (If-None-Match=%q)", second, seenIfNoneMatch)
+	}
+}
+
+func TestDownloadAssetStallTimeout(t *testing.T) {
+	oldTimeout := DownloadStallTimeout
+	DownloadStallTimeout = 80 * time.Millisecond
+	t.Cleanup(func() { DownloadStallTimeout = oldTimeout })
+
+	unblock := make(chan struct{})
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Length", "1024")
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write([]byte("partial"))
+		if flusher, ok := w.(http.Flusher); ok {
+			flusher.Flush()
+		}
+		<-unblock
+	}))
+	t.Cleanup(func() {
+		close(unblock)
+		ts.Close()
+	})
+
+	_, err := DownloadAsset(context.Background(), ts.URL+"/stalled.bin", t.TempDir(), "stalled.bin", "", nil)
+	if err == nil {
+		t.Fatal("expected stall error")
+	}
+	if errors.Is(err, context.Canceled) {
+		t.Fatalf("stall error must not be misclassified as context.Canceled: %v", err)
+	}
+	if !strings.Contains(strings.ToLower(err.Error()), "stalled") {
+		t.Fatalf("expected stalled error message, got %v", err)
+	}
+}
+
+func TestVerifyFileSHA256(t *testing.T) {
+	dir := t.TempDir()
+	p := filepath.Join(dir, "installer.bin")
+	payload := []byte("verified-installer-payload")
+	if err := os.WriteFile(p, payload, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	sum := sha256.Sum256(payload)
+	want := hex.EncodeToString(sum[:])
+
+	ok, err := VerifyFileSHA256(p, want)
+	if err != nil || !ok {
+		t.Fatalf("VerifyFileSHA256 valid = %v, %v", ok, err)
+	}
+	ok, err = VerifyFileSHA256(p, strings.Repeat("a", 64))
+	if err != nil || ok {
+		t.Fatalf("VerifyFileSHA256 wrong hash = %v, %v", ok, err)
+	}
+	ok, err = VerifyFileSHA256(filepath.Join(dir, "missing.bin"), want)
+	if err != nil || ok {
+		t.Fatalf("VerifyFileSHA256 missing = %v, %v", ok, err)
+	}
+}
+
+func TestCheckRejectsInsecureCustomURL(t *testing.T) {
+	if _, err := Check(context.Background(), "http://example.com/releases/latest", "v1.0.0", ProductApp); err == nil {
+		t.Fatal("expected error for non-HTTPS custom API URL")
+	}
+
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.Redirect(w, r, "http://example.com/downgraded.json", http.StatusFound)
+	}))
+	defer ts.Close()
+
+	if _, err := CheckAll(context.Background(), ts.URL, "v1.0.0", ProductApp, false); err == nil {
+		t.Fatal("expected error for non-HTTPS redirect from update API")
 	}
 }

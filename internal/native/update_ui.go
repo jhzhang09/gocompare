@@ -1,10 +1,14 @@
 package native
 
 import (
+	"cmp"
 	"context"
 	"errors"
+	"net/url"
 	"os"
+	"path"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"time"
 
@@ -32,16 +36,30 @@ const (
 	updateError
 )
 
+type updateErrKind int
+
+const (
+	updateErrNone updateErrKind = iota
+	updateErrCheck
+	updateErrDownload
+)
+
+// autoCheckInterval 限制启动静默检查的最小间隔，避免短时间内重复请求 GitHub API 触发限流。
+var autoCheckInterval = 6 * time.Hour
+
 // updateState 管理程序内更新的完整状态机：
 //  1. 当以 `mygo build` 配置了签名更新时，优先使用 MyGo 1.0 内置的 mygo.Updater
 //     （支持 Ed25519 签名校验、二进制增量 delta 补丁、自动重启替换与启动失败自动回滚）。
 //  2. 在便携版、开发构建或尚未配置签名密钥时，自动回退至 GitHub Releases 应用内下载：
-//     展示 Markdown 更新日志、实时进度条下载、SHA256SUMS.txt 校验与一键启动安装程序。
+//     展示 Markdown 更新日志、实时进度条下载、SHA256SUMS.txt 强制校验与一键启动安装程序。
 type updateState struct {
 	updateOpen          bool
 	updatePhase         updatePhase
 	updateChecking      bool
+	updateGen           uint64
+	updateErrKind       updateErrKind
 	updateStatus        string
+	updateActionErr     string
 	updateURL           string
 	updateReleaseURL    string
 	updateLatestVer     string
@@ -57,6 +75,11 @@ type updateState struct {
 	updateChecksumOK    bool
 	updateCancel        context.CancelFunc
 	updateDownloadDir   string
+	forceRelaunch       bool
+
+	updateCachedETag   string
+	updateCachedPre    bool
+	updateCachedResult *updater.CheckResult
 
 	autoCheckUpdates   bool
 	includePrereleases bool
@@ -89,9 +112,23 @@ func (a *workspaceState) setAutoCheckUpdates(on bool) {
 
 func (a *workspaceState) setIncludePrereleases(on bool) {
 	a.includePrereleases = on
+	a.updateCachedETag = ""
+	a.updateCachedResult = nil
 	mygo.Updater.SetPrereleases(on)
 	a.persistUpdateConfig()
 	a.sync()
+}
+
+func (a *workspaceState) shouldSkipAutoCheck(now time.Time) bool {
+	if a.lastUpdateCheck == "" {
+		return false
+	}
+	ts, err := time.Parse(time.RFC3339, a.lastUpdateCheck)
+	if err != nil {
+		return false
+	}
+	elapsed := now.Sub(ts)
+	return elapsed >= 0 && elapsed < autoCheckInterval
 }
 
 // initUpdaterAtStartup 在主窗口挂载后检查是否曾因新版本启动失败而回滚，并按配置调度静默后台检查。
@@ -104,6 +141,9 @@ func (a *workspaceState) initUpdaterAtStartup(c *ui.Context) {
 		return
 	}
 	cancel := c.After(8*time.Second, func() {
+		if !a.autoCheckUpdates || a.shouldSkipAutoCheck(time.Now()) {
+			return
+		}
 		a.checkForUpdatesWithMode("", true)
 	})
 	ui.OnCleanup(cancel)
@@ -112,6 +152,7 @@ func (a *workspaceState) initUpdaterAtStartup(c *ui.Context) {
 // openUpdateDialogAndCheck 打开程序内更新对话框并立即检查更新。
 func (a *workspaceState) openUpdateDialogAndCheck() {
 	a.updateOpen = true
+	a.updateActionErr = ""
 	a.sync()
 	if a.updatePhase == updateDownloading || a.updatePhase == updateVerifying || a.updatePhase == updateReadyRelaunch || a.updatePhase == updateReadyInstaller {
 		return
@@ -129,21 +170,44 @@ func (a *workspaceState) checkForUpdatesWithMode(customURL string, silent bool) 
 	if a.updateChecking || a.updatePhase == updateDownloading || a.updatePhase == updateVerifying {
 		return
 	}
-	a.updateChecking = true
-	a.updatePhase = updateChecking
-	a.updateStatus = i18n.T("settings.checkingUpdate")
-	a.updateURL = ""
-	a.updateReleaseURL = ""
-	a.updateMygoUpdate = nil
-	a.updateInstalledPath = ""
-	a.updateChecksumOK = false
-	if a.ready {
-		a.updateProgressSig.Set(0)
+	if silent && (a.updatePhase == updateReadyRelaunch || a.updatePhase == updateReadyInstaller) {
+		return
 	}
-	a.sync()
+	a.updateGen++
+	gen := a.updateGen
+	a.updateChecking = true
+	a.updateActionErr = ""
+	if !silent {
+		a.updatePhase = updateChecking
+		a.updateErrKind = updateErrNone
+		a.updateStatus = i18n.T("settings.checkingUpdate")
+		a.updateURL = ""
+		a.updateReleaseURL = ""
+		a.updateLatestVer = ""
+		a.updateNotes = ""
+		a.updateAssetName = ""
+		a.updateAssetSize = 0
+		a.updateChecksumsURL = ""
+		a.updateSignedEngine = false
+		a.updateMygoUpdate = nil
+		a.updateInstalledPath = ""
+		a.updateChecksumOK = false
+		a.updateDownloaded = 0
+		a.updateTotal = 0
+		if a.ready {
+			a.updateProgressSig.Set(0)
+			a.updateProgressTextSig.Set("")
+		}
+		a.sync()
+	}
 
 	useMygoSigned := customURL == "" && mygo.Updater.Enabled()
 	includePre := a.includePrereleases
+	var cachedETag string
+	if !useMygoSigned && customURL == "" && a.updateCachedETag != "" && a.updateCachedPre == includePre && a.updateCachedResult != nil {
+		cachedETag = a.updateCachedETag
+	}
+
 	run := func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 		defer cancel()
@@ -152,14 +216,20 @@ func (a *workspaceState) checkForUpdatesWithMode(customURL string, silent bool) 
 			mygo.Updater.SetPrereleases(includePre)
 			up, err := mygo.Updater.Check(ctx)
 			a.publish(func() {
-				a.finishMygoUpdateCheck(up, err, silent)
+				a.finishMygoUpdateCheck(gen, up, err, silent)
 			})
 			return
 		}
 
-		res, err := updater.CheckAll(ctx, customURL, brand.AppVersion(), updater.ProductApp, includePre)
+		res, err := updater.CheckWithOptions(ctx, updater.CheckOptions{
+			APIURL:             customURL,
+			CurrentVersion:     brand.AppVersion(),
+			Product:            updater.ProductApp,
+			IncludePrereleases: includePre,
+			ETag:               cachedETag,
+		})
 		a.publish(func() {
-			a.finishReleaseUpdateCheck(res, err, silent)
+			a.finishReleaseUpdateCheck(gen, includePre, res, err, silent)
 		})
 	}
 	if a.win == nil {
@@ -169,18 +239,33 @@ func (a *workspaceState) checkForUpdatesWithMode(customURL string, silent bool) 
 	}
 }
 
-func (a *workspaceState) finishMygoUpdateCheck(up *mygo.Update, err error, silent bool) {
+func (a *workspaceState) finishMygoUpdateCheck(gen uint64, up *mygo.Update, err error, silent bool) {
+	if gen != a.updateGen {
+		return
+	}
 	a.updateChecking = false
-	a.lastUpdateCheck = time.Now().Format(time.RFC3339)
-	a.persistUpdateConfig()
 	if err != nil {
+		if silent {
+			a.sync()
+			return
+		}
 		a.updatePhase = updateError
+		a.updateErrKind = updateErrCheck
 		a.updateStatus = i18n.T("settings.updateFailed") + ": " + err.Error()
 		a.sync()
 		return
 	}
+	a.lastUpdateCheck = time.Now().Format(time.RFC3339)
+	if a.win != nil {
+		a.persistUpdateConfig()
+	}
 	if up == nil {
+		if silent && a.updatePhase != updateIdle && a.updatePhase != updateUpToDate {
+			a.sync()
+			return
+		}
 		a.updatePhase = updateUpToDate
+		a.updateErrKind = updateErrNone
 		a.updateStatus = i18n.T("settings.updateLatest")
 		a.updateLatestVer = ""
 		a.updateNotes = ""
@@ -194,6 +279,10 @@ func (a *workspaceState) finishMygoUpdateCheck(up *mygo.Update, err error, silen
 	a.updateNotes = strings.TrimSpace(up.Notes)
 	a.updateURL = brand.RepoURL + "/releases/tag/" + ver
 	a.updateReleaseURL = a.updateURL
+	a.updateAssetName = ""
+	a.updateAssetSize = 0
+	a.updateChecksumsURL = ""
+	a.updateErrKind = updateErrNone
 	a.updatePhase = updateAvailable
 	a.updateStatus = i18n.TArgs("settings.updateAvailable", ver)
 	if silent && a.skippedVersion == ver {
@@ -213,27 +302,51 @@ func (a *workspaceState) finishMygoUpdateCheck(up *mygo.Update, err error, silen
 	a.sync()
 }
 
-func (a *workspaceState) finishReleaseUpdateCheck(res *updater.CheckResult, err error, silent bool) {
-	a.updateChecking = false
-	if a.win != nil {
-		a.lastUpdateCheck = time.Now().Format(time.RFC3339)
-		a.persistUpdateConfig()
+func (a *workspaceState) finishReleaseUpdateCheck(gen uint64, includePre bool, res *updater.CheckResult, err error, silent bool) {
+	if gen != a.updateGen {
+		return
 	}
+	a.updateChecking = false
 	if err != nil {
+		if silent {
+			a.sync()
+			return
+		}
 		a.updatePhase = updateError
+		a.updateErrKind = updateErrCheck
 		a.updateStatus = i18n.T("settings.updateFailed") + ": " + err.Error()
 		a.sync()
 		return
 	}
+	if res != nil && res.NotModified && a.updateCachedResult != nil {
+		cached := *a.updateCachedResult
+		cached.ETag = cmp.Or(res.ETag, cached.ETag)
+		res = &cached
+	}
+	if res != nil && res.ETag != "" {
+		a.updateCachedETag = res.ETag
+		a.updateCachedPre = includePre
+		cachedCopy := *res
+		a.updateCachedResult = &cachedCopy
+	}
+	a.lastUpdateCheck = time.Now().Format(time.RFC3339)
+	if a.win != nil {
+		a.persistUpdateConfig()
+	}
 	if res == nil || !res.HasUpdate {
+		if silent && a.updatePhase != updateIdle && a.updatePhase != updateUpToDate {
+			a.sync()
+			return
+		}
 		a.updatePhase = updateUpToDate
+		a.updateErrKind = updateErrNone
 		a.updateStatus = i18n.T("settings.updateLatest")
 		a.updateLatestVer = ""
 		a.updateNotes = ""
 		a.sync()
 		return
 	}
-	ver := res.LatestVersion
+	ver := normalizeVersionTag(res.LatestVersion)
 	a.updateSignedEngine = false
 	a.updateMygoUpdate = nil
 	a.updateLatestVer = ver
@@ -246,6 +359,7 @@ func (a *workspaceState) finishReleaseUpdateCheck(res *updater.CheckResult, err 
 	a.updateAssetName = res.AssetName
 	a.updateAssetSize = res.AssetSize
 	a.updateChecksumsURL = res.ChecksumsURL
+	a.updateErrKind = updateErrNone
 	a.updatePhase = updateAvailable
 	a.updateStatus = i18n.TArgs("settings.updateAvailable", ver)
 	if silent && a.skippedVersion == ver {
@@ -267,41 +381,59 @@ func (a *workspaceState) finishReleaseUpdateCheck(res *updater.CheckResult, err 
 
 // startInAppUpdate 执行程序内下载与安装：
 // - MyGo 签名更新模式：调用 mygo.Update.Install(ctx, progress) 完成增量/全量替换，就绪后一键 Relaunch。
-// - 安装包下载模式：下载对应平台产物并校验 SHA256SUMS.txt，完成后可直接打开安装程序。
+// - 安装包下载模式：先强制获取 SHA256SUMS.txt（fail-closed），校验本地缓存或流式下载后核验 SHA-256。
 func (a *workspaceState) startInAppUpdate() {
-	if a.updatePhase != updateAvailable && a.updatePhase != updateError {
+	if a.updatePhase != updateAvailable && !(a.updatePhase == updateError && a.updateErrKind == updateErrDownload) {
 		return
 	}
 	if a.updateCancel != nil {
 		a.updateCancel()
+		a.updateCancel = nil
 	}
-	ctx, cancel := context.WithCancel(context.Background())
-	a.updateCancel = cancel
-	a.updatePhase = updateDownloading
+	a.updateGen++
+	gen := a.updateGen
+	a.updateErrKind = updateErrNone
+	a.updateActionErr = ""
 	a.updateDownloaded = 0
 	a.updateTotal = a.updateAssetSize
 	a.updateChecksumOK = false
-	a.updateStatus = i18n.T("update.downloading")
-	if a.ready {
-		a.updateProgressSig.Set(0)
-	}
-	a.sync()
+	a.updateInstalledPath = ""
 
 	if a.updateSignedEngine && a.updateMygoUpdate != nil {
+		ctx, cancel := context.WithCancel(context.Background())
+		a.updateCancel = cancel
+		a.updatePhase = updateDownloading
+		a.updateStatus = i18n.T("update.downloading")
+		if a.ready {
+			a.updateProgressSig.Set(-1)
+			a.updateProgressTextSig.Set(i18n.T("update.downloading"))
+		}
+		a.sync()
+
 		up := a.updateMygoUpdate
 		run := func() {
 			defer cancel()
 			err := up.Install(ctx, func(downloaded, total int64) {
-				a.publish(func() {
+				a.runOnUI(func() {
+					if gen != a.updateGen {
+						return
+					}
 					a.updateDownloaded = downloaded
 					a.updateTotal = total
-					if total > 0 && a.ready {
-						a.updateProgressSig.Set(min(1.0, float64(downloaded)/float64(total)))
+					if a.ready {
+						if total > 0 {
+							a.updateProgressSig.Set(min(1.0, float64(downloaded)/float64(total)))
+						} else {
+							a.updateProgressSig.Set(-1)
+						}
+						a.updateProgressTextSig.Set(formatDownloadProgress(downloaded, total))
 					}
-					a.bump()
 				})
 			})
 			a.publish(func() {
+				if gen != a.updateGen {
+					return
+				}
 				a.updateCancel = nil
 				if err != nil {
 					if errors.Is(err, context.Canceled) {
@@ -309,18 +441,22 @@ func (a *workspaceState) startInAppUpdate() {
 						a.updateStatus = i18n.T("update.cancelled")
 					} else {
 						a.updatePhase = updateError
-						a.updateStatus = i18n.T("settings.updateFailed") + ": " + err.Error()
+						a.updateErrKind = updateErrDownload
+						a.updateStatus = i18n.T("update.downloadFailed") + ": " + err.Error()
 					}
-					a.sync()
+					if a.ready {
+						a.updateProgressSig.Set(0)
+						a.updateProgressTextSig.Set("")
+					}
 					return
 				}
 				if a.ready {
 					a.updateProgressSig.Set(1)
+					a.updateProgressTextSig.Set("")
 				}
 				a.updatePhase = updateReadyRelaunch
 				a.updateChecksumOK = true
 				a.updateStatus = i18n.T("update.readyRelaunch")
-				a.sync()
 			})
 		}
 		if a.win == nil {
@@ -331,12 +467,21 @@ func (a *workspaceState) startInAppUpdate() {
 		return
 	}
 
+	checksumsURL := a.updateChecksumsURL
+	if checksumsURL == "" {
+		a.updatePhase = updateError
+		a.updateErrKind = updateErrDownload
+		a.updateStatus = i18n.T("update.checksumMissing")
+		a.sync()
+		return
+	}
+
 	downloadURL := a.updateURL
 	assetName := a.updateAssetName
 	if assetName == "" {
-		assetName = filepath.Base(downloadURL)
+		assetName = assetBaseFromURL(downloadURL)
 	}
-	checksumsURL := a.updateChecksumsURL
+	useDefaultCache := a.updateDownloadDir == ""
 	destDir := a.updateDownloadDir
 	if destDir == "" {
 		cacheDir, err := os.UserCacheDir()
@@ -346,36 +491,114 @@ func (a *workspaceState) startInAppUpdate() {
 		destDir = filepath.Join(cacheDir, "GoCompare", "updates", sanitizeDirName(a.updateLatestVer))
 	}
 
+	ctx, cancel := context.WithCancel(context.Background())
+	a.updateCancel = cancel
+	a.updatePhase = updateVerifying
+	a.updateStatus = i18n.T("update.verifying")
+	if a.ready {
+		a.updateProgressSig.Set(-1)
+		a.updateProgressTextSig.Set(i18n.T("update.verifying"))
+	}
+	a.sync()
+
 	run := func() {
 		defer cancel()
-		var expectedHash string
-		if checksumsURL != "" && assetName != "" {
+		expectedHash, err := updater.FetchExpectedSHA256(ctx, checksumsURL, assetName)
+		if err != nil {
 			a.publish(func() {
-				a.updatePhase = updateVerifying
-				a.updateStatus = i18n.T("update.verifying")
-				a.bump()
+				if gen != a.updateGen {
+					return
+				}
+				a.updateCancel = nil
+				if errors.Is(err, context.Canceled) {
+					a.updatePhase = updateAvailable
+					a.updateStatus = i18n.T("update.cancelled")
+				} else {
+					a.updatePhase = updateError
+					a.updateErrKind = updateErrDownload
+					a.updateStatus = i18n.TArgs("update.checksumFetchFailed", err.Error())
+				}
+				if a.ready {
+					a.updateProgressSig.Set(0)
+					a.updateProgressTextSig.Set("")
+				}
 			})
-			if h, err := updater.FetchExpectedSHA256(ctx, checksumsURL, assetName); err == nil {
-				expectedHash = h
-			}
+			return
+		}
+		if err := ctx.Err(); err != nil {
 			a.publish(func() {
-				a.updatePhase = updateDownloading
-				a.updateStatus = i18n.T("update.downloading")
-				a.bump()
+				if gen != a.updateGen {
+					return
+				}
+				a.updateCancel = nil
+				a.updatePhase = updateAvailable
+				a.updateStatus = i18n.T("update.cancelled")
+				if a.ready {
+					a.updateProgressSig.Set(0)
+					a.updateProgressTextSig.Set("")
+				}
 			})
+			return
 		}
 
-		localPath, err := updater.DownloadAsset(ctx, downloadURL, destDir, assetName, expectedHash, func(downloaded, total int64) {
+		candidate := filepath.Join(destDir, filepath.Base(assetName))
+		if ok, _ := updater.VerifyFileSHA256(candidate, expectedHash); ok {
+			if useDefaultCache {
+				cleanupStaleUpdateDirs(destDir)
+			}
 			a.publish(func() {
+				if gen != a.updateGen {
+					return
+				}
+				a.updateCancel = nil
+				if a.ready {
+					a.updateProgressSig.Set(1)
+					a.updateProgressTextSig.Set("")
+				}
+				a.updateInstalledPath = candidate
+				a.updateChecksumOK = true
+				a.updatePhase = updateReadyInstaller
+				a.updateStatus = i18n.TArgs("update.reusedCache", filepath.Base(candidate))
+			})
+			return
+		}
+
+		a.publish(func() {
+			if gen != a.updateGen {
+				return
+			}
+			a.updatePhase = updateDownloading
+			a.updateStatus = i18n.T("update.downloading")
+			if a.ready {
+				a.updateProgressSig.Set(-1)
+				a.updateProgressTextSig.Set(i18n.T("update.downloading"))
+			}
+		})
+
+		localPath, err := updater.DownloadAsset(ctx, downloadURL, destDir, assetName, expectedHash, func(downloaded, total int64) {
+			a.runOnUI(func() {
+				if gen != a.updateGen {
+					return
+				}
 				a.updateDownloaded = downloaded
 				a.updateTotal = total
-				if total > 0 && a.ready {
-					a.updateProgressSig.Set(min(1.0, float64(downloaded)/float64(total)))
+				if a.ready {
+					if total > 0 {
+						a.updateProgressSig.Set(min(1.0, float64(downloaded)/float64(total)))
+					} else {
+						a.updateProgressSig.Set(-1)
+					}
+					a.updateProgressTextSig.Set(formatDownloadProgress(downloaded, total))
 				}
-				a.bump()
 			})
 		})
+		if err == nil && useDefaultCache {
+			cleanupStaleUpdateDirs(destDir)
+		}
 		a.publish(func() {
+			if gen != a.updateGen {
+				return
+			}
 			a.updateCancel = nil
 			if err != nil {
 				if errors.Is(err, context.Canceled) {
@@ -383,19 +606,23 @@ func (a *workspaceState) startInAppUpdate() {
 					a.updateStatus = i18n.T("update.cancelled")
 				} else {
 					a.updatePhase = updateError
-					a.updateStatus = i18n.T("settings.updateFailed") + ": " + err.Error()
+					a.updateErrKind = updateErrDownload
+					a.updateStatus = i18n.T("update.downloadFailed") + ": " + err.Error()
 				}
-				a.sync()
+				if a.ready {
+					a.updateProgressSig.Set(0)
+					a.updateProgressTextSig.Set("")
+				}
 				return
 			}
 			if a.ready {
 				a.updateProgressSig.Set(1)
+				a.updateProgressTextSig.Set("")
 			}
 			a.updateInstalledPath = localPath
-			a.updateChecksumOK = expectedHash != ""
+			a.updateChecksumOK = true
 			a.updatePhase = updateReadyInstaller
 			a.updateStatus = i18n.TArgs("update.readyInstaller", filepath.Base(localPath))
-			a.sync()
 		})
 	}
 	if a.win == nil {
@@ -409,6 +636,16 @@ func (a *workspaceState) cancelInAppUpdate() {
 	if a.updateCancel != nil {
 		a.updateCancel()
 		a.updateCancel = nil
+	}
+	a.updateGen++
+	if a.updatePhase == updateDownloading || a.updatePhase == updateVerifying {
+		a.updatePhase = updateAvailable
+		a.updateStatus = i18n.T("update.cancelled")
+		if a.ready {
+			a.updateProgressSig.Set(0)
+			a.updateProgressTextSig.Set("")
+		}
+		a.sync()
 	}
 }
 
@@ -424,23 +661,67 @@ func (a *workspaceState) skipAvailableUpdate() {
 }
 
 func (a *workspaceState) applyDownloadedUpdate() {
+	a.updateActionErr = ""
 	if a.updatePhase == updateReadyRelaunch {
+		if a.busy {
+			a.updateActionErr = i18n.T("status.closeBusy")
+			a.sync()
+			return
+		}
+		if a.dirty() || a.scratchUnsaved() {
+			a.updateOpen = false
+			a.pending = func() {
+				a.forceRelaunch = true
+				if mygo.App.IsReady() {
+					mygo.App.Relaunch()
+				}
+			}
+			a.confirm = true
+			a.sync()
+			return
+		}
+		a.forceRelaunch = true
 		if mygo.App.IsReady() {
 			mygo.App.Relaunch()
 		}
 		return
 	}
 	if a.updatePhase == updateReadyInstaller && a.updateInstalledPath != "" {
-		if mygo.App.IsReady() {
-			if err := mygo.Shell.OpenPath(a.updateInstalledPath); err != nil {
-				a.err = err.Error()
-				a.sync()
-				return
+		lower := strings.ToLower(a.updateInstalledPath)
+		if runtime.GOOS == "windows" && (strings.HasSuffix(lower, ".exe") || strings.HasSuffix(lower, ".msi")) && (a.dirty() || a.scratchUnsaved()) {
+			a.updateOpen = false
+			a.pending = func() {
+				a.openInstallerNow()
 			}
+			a.confirm = true
+			a.sync()
+			return
 		}
-		a.updateOpen = false
-		a.sync()
+		a.openInstallerNow()
 	}
+}
+
+func (a *workspaceState) openInstallerNow() {
+	if a.updateInstalledPath == "" {
+		return
+	}
+	if mygo.App.IsReady() {
+		if err := mygo.Shell.OpenPath(a.updateInstalledPath); err != nil {
+			a.updateActionErr = err.Error()
+			a.updateOpen = true
+			a.sync()
+			return
+		}
+	}
+	a.updateOpen = false
+	a.sync()
+}
+
+func (a *workspaceState) revealDownloadedUpdate() {
+	if a.updateInstalledPath == "" || !mygo.App.IsReady() {
+		return
+	}
+	mygo.Shell.ShowItemInFolder(a.updateInstalledPath)
 }
 
 func (a *workspaceState) hasUnseenUpdateBadge() bool {
@@ -449,10 +730,69 @@ func (a *workspaceState) hasUnseenUpdateBadge() bool {
 		(a.updatePhase == updateAvailable || a.updatePhase == updateDownloading || a.updatePhase == updateVerifying || a.updatePhase == updateReadyRelaunch || a.updatePhase == updateReadyInstaller)
 }
 
+func formatDownloadProgress(downloaded, total int64) string {
+	if total > 0 {
+		pct := min(100.0, float64(downloaded)*100.0/float64(total))
+		return i18n.TArgs("update.progress", humanSize(downloaded), humanSize(total), pct)
+	}
+	if downloaded > 0 {
+		return i18n.TArgs("update.progressUnknown", humanSize(downloaded))
+	}
+	return i18n.T("update.downloading")
+}
+
+func assetBaseFromURL(raw string) string {
+	if u, err := url.Parse(raw); err == nil {
+		base := path.Base(u.Path)
+		if base != "" && base != "." && base != "/" {
+			return base
+		}
+	}
+	return ""
+}
+
+func cleanupStaleUpdateDirs(keepDir string) {
+	parent := filepath.Dir(keepDir)
+	keepBase := filepath.Base(keepDir)
+	entries, err := os.ReadDir(parent)
+	if err != nil {
+		return
+	}
+	for _, entry := range entries {
+		if entry.IsDir() && entry.Name() != keepBase {
+			_ = os.RemoveAll(filepath.Join(parent, entry.Name()))
+		}
+	}
+}
+
+func installerPlatformHint(goos string) string {
+	switch goos {
+	case "darwin":
+		return i18n.T("update.hintDarwin")
+	case "windows":
+		return i18n.T("update.hintWindows")
+	case "linux":
+		return i18n.T("update.hintLinux")
+	default:
+		return ""
+	}
+}
+
 func normalizeVersionTag(v string) string {
 	v = strings.TrimSpace(v)
 	if v != "" && !strings.HasPrefix(v, "v") && !strings.HasPrefix(v, "V") {
 		return "v" + v
+	}
+	return v
+}
+
+func normalizeMygoVersion(v string) string {
+	v = strings.TrimSpace(v)
+	if v == "" || strings.EqualFold(v, "dev") {
+		return ""
+	}
+	if strings.HasPrefix(v, "v") || strings.HasPrefix(v, "V") {
+		v = v[1:]
 	}
 	return v
 }
@@ -474,7 +814,7 @@ func sanitizeDirName(v string) string {
 func (a *workspaceState) updateModal() {
 	ui.Dialog(a.updateOpenSig, func(panel ui.Element) {
 		panel.Label(i18n.T("update.title")).Style(
-			s.Width(540), s.MaxWidth(540), s.Padding(18, 20), s.Gap(12), s.Radius(12),
+			s.Width(560), s.MaxWidth(560), s.Padding(18, 20), s.Gap(12), s.Radius(12),
 		)
 
 		ui.Dynamic(func() {
@@ -542,6 +882,16 @@ func (a *workspaceState) updateModal() {
 				})
 			}
 
+			if a.updateActionErr != "" && a.updatePhase != updateError {
+				ui.Row().Style(
+					s.Width(s.Fill), s.Padding(10, 12), s.Gap(8), s.Align(s.Center), s.Radius(8),
+					s.Background(palTokens.dangerBg), borderAttr(1, palTokens.dangerFg.Alpha(0.25)),
+				).Children(func() {
+					ui.Icon(iconAlert).Style(s.Size(15, 15), s.TextColor(palTokens.dangerFg))
+					ui.Text(a.updateActionErr).Style(s.Grow(1), s.MinWidth(0), s.FontSize(12), s.TextColor(palTokens.dangerFg)).Selectable()
+				})
+			}
+
 			// Release Notes (使用 MyGo 1.0 原生 Markdown 渲染)
 			if a.updateLatestVer != "" && (a.updatePhase == updateAvailable || a.updatePhase == updateDownloading || a.updatePhase == updateVerifying || a.updatePhase == updateReadyRelaunch || a.updatePhase == updateReadyInstaller || a.updatePhase == updateError) {
 				ui.Column().Style(s.Width(s.Fill), s.Gap(6)).Children(func() {
@@ -572,21 +922,17 @@ func (a *workspaceState) updateModal() {
 				})
 			}
 
-			// 实时下载与校验进度条
+			// 实时下载与校验进度条（由独立信号驱动，避免整页重绘）
 			if a.updatePhase == updateDownloading || a.updatePhase == updateVerifying {
 				ui.Column().Style(s.Width(s.Fill), s.Gap(6), s.Padding(10, 12), styleSubtleCard).Children(func() {
 					ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(8)).Children(func() {
 						ui.Spinner().Style(s.Size(13, 13))
-						progText := a.updateStatus
-						if a.updatePhase == updateDownloading {
-							if a.updateTotal > 0 {
-								pct := min(100.0, float64(a.updateDownloaded)*100.0/float64(a.updateTotal))
-								progText = i18n.TArgs("update.progress", humanSize(a.updateDownloaded), humanSize(a.updateTotal), pct)
-							} else if a.updateDownloaded > 0 {
-								progText = i18n.TArgs("update.progressUnknown", humanSize(a.updateDownloaded))
+						ui.Text(func() string {
+							if txt := a.updateProgressTextSig.Get(); txt != "" {
+								return txt
 							}
-						}
-						ui.Text(progText).Style(s.Grow(1), s.FontSize(11), s.TextColor(palTokens.sidebarText))
+							return a.updateStatus
+						}).Style(s.Grow(1), s.FontSize(11), s.TextColor(palTokens.sidebarText))
 					})
 					ui.ProgressBar(a.updateProgressSig).Style(s.Width(s.Fill))
 				})
@@ -594,14 +940,21 @@ func (a *workspaceState) updateModal() {
 
 			// 下载/安装完成横幅
 			if a.updatePhase == updateReadyRelaunch || a.updatePhase == updateReadyInstaller {
-				ui.Row().Style(
-					s.Width(s.Fill), s.Padding(10, 12), s.Gap(8), s.Align(s.Center), s.Radius(8),
+				ui.Column().Style(
+					s.Width(s.Fill), s.Padding(10, 12), s.Gap(6), s.Radius(8),
 					s.Background(palTokens.successBg), borderAttr(1, palTokens.successFg.Alpha(0.28)),
 				).Children(func() {
-					ui.Icon(iconCheck).Style(s.Size(16, 16), s.TextColor(palTokens.successFg))
-					ui.Text(a.updateStatus).Style(s.Grow(1), s.MinWidth(0), s.FontSize(12), s.FontWeight(s.Bold), s.TextColor(palTokens.successFg))
-					if a.updateChecksumOK {
-						statusPill(i18n.T("update.checksumVerified"), palTokens.successFg, palTokens.cardBg)
+					ui.Row().Style(s.Width(s.Fill), s.Gap(8), s.Align(s.Center)).Children(func() {
+						ui.Icon(iconCheck).Style(s.Size(16, 16), s.TextColor(palTokens.successFg))
+						ui.Text(a.updateStatus).Style(s.Grow(1), s.MinWidth(0), s.FontSize(12), s.FontWeight(s.Bold), s.TextColor(palTokens.successFg))
+						if a.updateChecksumOK {
+							statusPill(i18n.T("update.checksumVerified"), palTokens.successFg, palTokens.cardBg)
+						}
+					})
+					if a.updatePhase == updateReadyInstaller {
+						if hint := installerPlatformHint(runtime.GOOS); hint != "" {
+							ui.Text(hint).Style(s.FontSize(11), s.TextColor(palTokens.sidebarText))
+						}
 					}
 				})
 			}
@@ -647,15 +1000,36 @@ func (a *workspaceState) updateModal() {
 						OnClick(a.applyDownloadedUpdate)
 
 				case updateReadyInstaller:
-					if a.updateReleaseURL != "" {
-						compactBtn(i18n.T("update.openReleasePage"), iconExternal, btnSecondary, false).
-							OnClick(func() { a.openExternalURL(a.updateReleaseURL) })
-					}
+					compactBtn(i18n.T("update.showInFolder"), iconFolderOpen, btnSecondary, false).
+						OnClick(a.revealDownloadedUpdate)
 					ui.Box().Style(s.Grow(1))
 					compactBtn(i18n.T("settings.close"), nil, btnSecondary, false).
 						OnClick(func() { a.updateOpen = false; a.sync() })
 					toolbarBtn(i18n.T("update.openInstaller"), iconExternal, btnPrimary, false).
 						OnClick(a.applyDownloadedUpdate)
+
+				case updateError:
+					canRetryDownload := a.updateErrKind == updateErrDownload &&
+						(a.updateSignedEngine || (a.updateURL != "" && a.updateAssetName != ""))
+					if canRetryDownload {
+						if a.updateReleaseURL != "" {
+							compactBtn(i18n.T("update.openReleasePage"), iconExternal, btnSecondary, false).
+								OnClick(func() { a.openExternalURL(a.updateReleaseURL) })
+						}
+						compactBtn(i18n.T("settings.checkUpdate"), iconSync, btnSecondary, a.updateChecking).
+							OnClick(func() { a.checkForUpdates("") })
+						ui.Box().Style(s.Grow(1))
+						compactBtn(i18n.T("settings.close"), nil, btnSecondary, false).
+							OnClick(func() { a.updateOpen = false; a.sync() })
+						toolbarBtn(i18n.T("update.retryDownload"), iconUpdateDownload, btnPrimary, false).
+							OnClick(a.startInAppUpdate)
+					} else {
+						compactBtn(i18n.T("settings.checkUpdate"), iconSync, btnSecondary, a.updateChecking).
+							OnClick(func() { a.checkForUpdates("") })
+						ui.Box().Style(s.Grow(1))
+						toolbarBtn(i18n.T("settings.close"), nil, btnPrimary, false).
+							OnClick(func() { a.updateOpen = false; a.sync() })
+					}
 
 				default:
 					compactBtn(i18n.T("settings.checkUpdate"), iconSync, btnSecondary, a.updateChecking).

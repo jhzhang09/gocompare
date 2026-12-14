@@ -45,9 +45,10 @@ type workspaceSignals struct {
 	pictureTolSig    *ui.Signal[float64]
 	pictureSliderSig *ui.Signal[float32]
 
-	autoCheckUpdateSig  *ui.Signal[bool]
-	prereleaseUpdateSig *ui.Signal[bool]
-	updateProgressSig   *ui.Signal[float64]
+	autoCheckUpdateSig    *ui.Signal[bool]
+	prereleaseUpdateSig   *ui.Signal[bool]
+	updateProgressSig     *ui.Signal[float64]
+	updateProgressTextSig *ui.Signal[string]
 
 	cmdPalette    *command.State
 	mergeScrollTo func(int)
@@ -105,6 +106,7 @@ func (a *workspaceState) ensureSignals() {
 	a.autoCheckUpdateSig = ui.NewSignal(a.autoCheckUpdates)
 	a.prereleaseUpdateSig = ui.NewSignal(a.includePrereleases)
 	a.updateProgressSig = ui.NewSignal[float64](0)
+	a.updateProgressTextSig = ui.NewSignal("")
 	a.cmdPalette = command.NewState()
 }
 

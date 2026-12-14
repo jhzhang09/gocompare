@@ -98,9 +98,14 @@ jobs:
           cat resources/installer.nsh
       - name: Build
         env:
+          GH_TOKEN: ${{ github.token }}
           MYGO_LDFLAGS: -X gocompare/internal/brand.Version=${{ env.TAG }}
           MYGO_UPDATER_PRIVATE_KEY: ${{ secrets.MYGO_UPDATER_PRIVATE_KEY }}
-        run: go tool mygo build -platform "${{ matrix.platforms }}" -o dist
+        run: |
+          if [[ "$GITHUB_REF" != refs/tags/v* ]]; then
+            unset MYGO_UPDATER_PRIVATE_KEY
+          fi
+          go tool mygo build -platform "${{ matrix.platforms }}" -o dist
       - name: Collect installers
         run: |
           mkdir -p assets
