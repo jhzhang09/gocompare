@@ -19,13 +19,9 @@ import (
 // removed as they leave it.
 func DiffView(d *DiffState) ui.Element {
 	c := ui.Current()
-	if d.Old == nil {
-		d.Old = NewBuffer("")
-	}
 	if d.New == nil {
 		d.New = NewBuffer("")
 	}
-	d.watchOld(c)
 	d.watchNew(c)
 	// A viewer made again while it shows, by a Dynamic, whose cleanup
 	// runs once the new one is made: it is this one's now.
@@ -149,10 +145,6 @@ func DiffView(d *DiffState) ui.Element {
 			d.unwatch()
 			d.unwatch = nil
 		}
-		if d.unwatchOld != nil {
-			d.unwatchOld()
-			d.unwatchOld = nil
-		}
 		d.c, d.root = nil, ui.Element{}
 		// The parts' owners go with the one they were made under.
 		d.elems, d.owner = nil, nil
@@ -219,11 +211,7 @@ func (p *diffPlacer) Place(w, h float32) {
 	d.sideEls[0].Place(0, 0, ws[0], h)
 	// The line in the middle of the gap, over the bridge of connectors.
 	d.bridge.Place(ws[0], 0, gap, h)
-	if d.hasCenter() {
-		d.divider.Place(0, 0, 0, 0)
-	} else {
-		d.divider.Place(ws[0]+(gap-1)/2, 0, 1, h)
-	}
+	d.divider.Place(ws[0]+(gap-1)/2, 0, 1, h)
 	d.tellRange(ws[0])
 	d.sideEls[1].Place(ws[0]+gap, 0, ws[1], h)
 	d.over.Place(0, 0, w, h)
@@ -232,11 +220,7 @@ func (p *diffPlacer) Place(w, h float32) {
 	d.placeParts()
 	// The handle last, over the separators that span the sides.
 	// Its line (at (dividerGrip-1)/2 in it) in the middle of the gap.
-	if d.hasCenter() {
-		d.grip.Place(0, 0, 0, 0)
-	} else {
-		d.grip.Place(ws[0]+(gap-1)/2-(dividerGrip-1)/2, 0, dividerGrip, h)
-	}
+	d.grip.Place(ws[0]+(gap-1)/2-(dividerGrip-1)/2, 0, dividerGrip, h)
 }
 
 // placing lays the diff out around its side ed, which places its lines
@@ -485,7 +469,6 @@ func (d *DiffState) placeParts() {
 		d.placeSeparators(ed, 0, max(d.width-ed.trackWidth(), 0), -1)
 	}
 	d.placeBridge()
-	d.placeCenter()
 	if d.Layout != DiffUnified && d.eds[0].c != nil {
 		d.placeAnnotations(&d.eds[0], 0, true)
 	}
@@ -887,26 +870,6 @@ func (d *DiffState) placeGutterButton(ed *editor, x float32, side DiffSide) {
 	n.el.Place(x+2, float32(g.rows-ed.scrollY)+2, 16, v.lineHeight-4)
 }
 
-// placeCenter places the custom center column between the two split editors
-// when CenterWidth > 1 and RenderCenter != nil (and Connectors is off).
-func (d *DiffState) placeCenter() {
-	if !d.hasCenter() || d.c == nil || d.width <= 0 || d.height <= 0 {
-		return
-	}
-	ed := &d.eds[1]
-	ws := d.split.widths(d.width)
-	gap := d.split.gapW()
-	key := fmt.Sprint("center ", d.model.version, " ", d.blocksV, " ", int(math.Round(ed.scrollY)), " ", int(math.Round(float64(d.height))), " ", int(math.Round(float64(gap))), " ", ed.lookGen, " ", d.centerRev)
-	n := d.elem(key, func(e ui.Element) {
-		e.Style(style.Overflow(style.Clip))
-		reactive.Untrack(func() struct{} {
-			d.RenderCenter(e)
-			return struct{}{}
-		})
-	})
-	n.el.Place(ws[0], 0, gap, d.height)
-}
-
 // followBuffers has the viewer show Old and New as they are now, when
 // the app set other buffers in their place after it was made (Refresh).
 func (d *DiffState) followBuffers() {
@@ -919,31 +882,13 @@ func (d *DiffState) followBuffers() {
 	if d.New == nil {
 		d.New = NewBuffer("")
 	}
-	if ed := &d.eds[0]; ed.c != nil && ed.view.buf != d.Old {
-		d.watchOld(d.c)
+	if ed := &d.eds[0]; ed.c != nil {
 		ed.setBuffer(d.Old)
 	}
 	if ed := &d.eds[1]; ed.c != nil && ed.view.buf != d.New {
 		d.watchNew(d.c)
 		ed.setBuffer(d.New)
 	}
-}
-
-// watchOld follows edits of the old text when OldEditable or OnEdit is used.
-func (d *DiffState) watchOld(c *ui.Context) {
-	if d.unwatchOld != nil {
-		d.unwatchOld()
-	}
-	d.unwatchOld = d.Old.watch(func(bool) {
-		c.Post(func() {
-			if d.c != nil {
-				d.update()
-				if d.OnEdit != nil {
-					d.OnEdit()
-				}
-			}
-		})
-	})
 }
 
 // watchNew follows the edits of the new text: a large comparison runs
@@ -957,9 +902,6 @@ func (d *DiffState) watchNew(c *ui.Context) {
 		c.Post(func() {
 			if d.c != nil {
 				d.update()
-				if d.OnEdit != nil {
-					d.OnEdit()
-				}
 			}
 		})
 	})
@@ -981,7 +923,4 @@ func (d *DiffState) update() {
 // Refresh shows the DiffState's options as they are now, after fields
 // changed: the viewer reads them as it is made, and as its methods are
 // called.
-func (d *DiffState) Refresh() {
-	d.centerRev++
-	d.update()
-}
+func (d *DiffState) Refresh() { d.update() }

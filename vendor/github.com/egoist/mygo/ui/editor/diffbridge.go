@@ -22,18 +22,10 @@ func (s *diffSplit) gapW() float32 {
 	return s.gap
 }
 
-// hasCenter reports whether a custom center column replaces the default divider.
-func (d *DiffState) hasCenter() bool {
-	return !d.Connectors && d.Layout == DiffSplit && d.CenterWidth > 1 && d.RenderCenter != nil
-}
-
 // bridgeGap is the gap the options ask for between the sides.
 func (d *DiffState) bridgeGap() float32 {
 	if d.unaligned() {
 		return diffBridgeWidth
-	}
-	if d.hasCenter() {
-		return d.CenterWidth
 	}
 	return 1
 }
